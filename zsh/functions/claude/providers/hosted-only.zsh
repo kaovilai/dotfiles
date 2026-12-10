@@ -70,7 +70,11 @@ _claude_hosted_launch() (
     # lib (_hosted_only_safeguards_judge) so the codex flavor exports the
     # SAME value and the shared :4148 fingerprint stays flavor-independent.
     _hosted_only_proxy_vars claude
-    local safeguards="$(_hosted_only_safeguards_judge)"
+    # NOT in $(...): command substitution would run the resolver in a
+    # subshell and the export would never reach this shell — the ensure
+    # would then hash the raw ambient value and re-derive an empty judge.
+    _hosted_only_safeguards_judge >/dev/null
+    local safeguards="${HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL-}"
     _hosted_only_proxy_ensure claude || {
         _hosted_only_proxy_has_state && print -ru2 -- "claude-hosted-only: to restart it: claude-hosted-only-kill"
         return 1
