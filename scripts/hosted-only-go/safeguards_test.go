@@ -958,13 +958,15 @@ func TestSafeguardsNoDelimiterBodyBounded(t *testing.T) {
 			t.Fatalf("unparseable data payload in cap-break response: %.120q", dataJSON)
 		}
 		if eve := asMap(payload["error"]); eve != nil {
-			if asString(payload["type"]) == "error" && asString(eve["type"]) == "rate_limit_error" {
+			if eventName == "error" && asString(payload["type"]) == "error" && asString(eve["type"]) == "rate_limit_error" {
 				sawRateLimitError = true
 			} else {
-				t.Fatalf("unexpected error shape: %s", dataJSON)
+				t.Fatalf("unexpected error shape (event %q): %s", eventName, dataJSON)
 			}
 		} else if payload["error"] != nil {
 			t.Fatalf("unexpected error payload: %s", dataJSON)
+		} else if eventName == "error" {
+			t.Fatalf("error event without an error object: %s", dataJSON)
 		}
 	}
 	if !sawRateLimitError {
