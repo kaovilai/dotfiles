@@ -45,6 +45,7 @@ claude-provider-prepare() {
     # travel on stdin, not a subprocess command line; Claude's stdin is untouched.
     _claude_invoke() {
         _claude_endpoint_guard
+        unset CLAUDE_PROVIDER_AUTO_MODE_SERVER  # one-invocation handshake: see common.zsh
         local arg
         for arg in "$@"; do print -rn -- "$arg"$'\0'; done |
             _claude_provider_call --capture "$CLAUDE_PROVIDER_PROFILE"

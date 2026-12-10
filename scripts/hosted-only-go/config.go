@@ -35,6 +35,15 @@ type config struct {
 	// model id ("" = off). See server.go.
 	ClassifierRouteModel string
 
+	// Safeguards answering (dotfiles#669): Claude Code auto mode pairs
+	// dangerous-tool-use-2026-09-03 with a `safeguards` body field and
+	// expects safeguard_results back. SafeguardsClassifierModel names the
+	// model that judges the response's tool calls ("" = feature off, the
+	// field is forwarded untouched); SafeguardsTimeoutSec bounds the nested
+	// classification call. See safeguards.go.
+	SafeguardsClassifierModel string
+	SafeguardsTimeoutSec      int
+
 	MaxModelLen   int
 	OutputReserve int
 	MinOutput     int
@@ -322,6 +331,17 @@ func loadConfig(flavor, port, runtimeDir string) *config {
 		OutageRewrite:        boolKnob("OUTAGE_REWRITE", true),
 		SearchNudge:          boolKnob("SEARCH_NUDGE", true),
 		ClassifierRouteModel: knob("CLASSIFIER_ROUTE_MODEL", ""),
+		// Set-aware: an exported-empty modern value (the zsh resolver's
+		// answer for the off words, or an explicit disable) must WIN over a
+		// stale legacy GLM_HYBRID_ id instead of falling through knob()'s
+		// fallback chain (CodeRabbit, dotfiles#670).
+		SafeguardsClassifierModel: func() string {
+			if v, ok := knobSet("SAFEGUARDS_CLASSIFIER_MODEL"); ok {
+				return sgNormOff(v)
+			}
+			return sgNormOff(knob("SAFEGUARDS_CLASSIFIER_MODEL", ""))
+		}(),
+		SafeguardsTimeoutSec: intKnob("SAFEGUARDS_CLASSIFIER_TIMEOUT_SECONDS", 30, 1),
 		MaxModelLen:          intKnob("MAX_MODEL_LEN", 1048576, 1024),
 		OutputReserve:        intKnob("OUTPUT_RESERVE", 512, 0),
 		MinOutput:            intKnob("MIN_OUTPUT", 16000, 1),

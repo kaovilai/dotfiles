@@ -225,6 +225,14 @@ _hosted_only_proxy_vars() {
           && "$_hop_glm" != *Muse-Spark-Open* && "$_hop_deepseek" != *Muse-Spark-Open* ]]; then
         print -ru2 -- "hosted-only: ALIAS_MODELS is set without rits/meta-models/Muse-Spark-Open-816B-A42B-NVFP4 — sessions that stored the retired Muse id will get 400 on continue; add it to the list."
     fi
+    # The safeguards judge is resolved by the shared-env list's own entry
+    # (through the value-only resolver) — never as an export here: this
+    # function also runs in the user's interactive shell via the stop helpers,
+    # and persisting today's fallback id as an exported "user setting" would
+    # pin the judge across a slot swap (CodeRabbit review). Every
+    # fingerprint/ensure/helper path derives the same value from the shared
+    # entry; the launchers export their resolved value in their own
+    # (ephemeral) launch subshell.
 }
 
 # A pin of a retired id (or a claude-* alias) is still a real request: the proxy
@@ -342,6 +350,51 @@ _hosted_only_go_bin() {
     print -r -- "$bin"
 }
 
+# _hosted_only_safeguards_judge: resolve the auto-mode safeguards judge for
+# the SHARED proxy daemon. Both flavors (claude and codex) must export the
+# same resolved value before their _hosted_only_proxy_ensure, or the shared
+# :4148 fingerprint diverges between flavors (alternating launches churn the
+# idle proxy, and a codex launch leaves behind a judge-off daemon that a
+# concurrent claude session would ask in vain). Resolution: default the
+# fallback slot; none/off = feature off (mirrors the Go sgNormOff set);
+# short names map to the slot ids; a trailing "[1m]" is a client-only suffix
+# stripped BEFORE the slot mapping (glm[1m] must land on the glm slot, not
+# the bare short name). Prints the resolved id.
+_hosted_only_safeguards_judge() {
+    # Slot-independent, KNOB-AND-DEFAULT ONLY — no _hop_* fallback (CodeRabbit
+    # follow-ups, https://github.com/kaovilai/dotfiles/pull/670#discussion_r4874453543
+    # and #discussion_r4874626409): this runs in contexts where
+    # _hosted_only_proxy_vars has not run — the EnMaaS controller's
+    # _claude_enmaas_hook_env, the knob-parity test, the bare shared-env users
+    # — and a launch SUBSHELL of an interactive shell inherits any _hop_*
+    # globals an earlier stop left behind (claude-hosted-only-kill runs
+    # _hosted_only_proxy_stop in the INTERACTIVE shell). A slot fallback,
+    # first or last, lets a stale pre-knob-change (or pre-knob-CLEAR)
+    # _hop_deepseek diverge from _claude_enmaas_deepseek_id's identical
+    # knob chain, which the fresh route table serves: unservable judge,
+    # silent feature-off. Where proxy_vars HAS run, _hop_* is exactly this
+    # same knob-and-default resolution (see _hosted_only_knob), so the pure
+    # chain is identical there too. Judge default and route slots therefore
+    # move together by construction.
+    local glm="${HOSTED_ONLY_GLM_MODEL:-${GLM_HYBRID_MODEL:-rits/zai-org/glm-5-3}}"
+    local ds="${HOSTED_ONLY_DEEPSEEK_MODEL:-${GLM_HYBRID_DEEPSEEK_MODEL:-rits/deepseek-ai/DeepSeek-V4.1-Flash-1017}}"
+    local v="${HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL-$ds}"
+    # ^ single dash, NOT ":-": the resolver EXPORTS its empty answer for the
+    # off values, and ":-" treats exported-empty as unset — re-resolving
+    # (launchers after the shared choke point, the shared-env entry, the
+    # helpers) would roll the explicit rollback value FORWARD to the default
+    # model and arm server review against a feature-off daemon (CodeRabbit
+    # review, dotfiles#670). "-" preserves empty across repeated resolution.
+    v="${v%\[1m\]}"
+    case "$v" in
+        (none|off) v="" ;;
+        (glm) v="$glm" ;;
+        (deepseek) v="$ds" ;;
+    esac
+    export HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL="$v"
+    print -r -- "$v"
+}
+
 # _hosted_only_proxy_fp [<config>]: prints one | -separated line
 #   "<fingerprint>|<token-fp>|<dns-host>"
 # for the current flavor (call _hosted_only_proxy_vars first). Same inputs as
@@ -432,6 +485,8 @@ _hosted_only_go_shared_env() {
         "HOSTED_ONLY_PARALLEL_MCP=$(_hosted_only_knob PARALLEL_MCP https://mcp.parallel.ai/mcp)"
         "HOSTED_ONLY_PARALLEL_ACCOUNT=$(_hosted_only_knob PARALLEL_ACCOUNT https://api.parallel.ai/account)"
         "HOSTED_ONLY_CLASSIFIER_ROUTE_MODEL=$(_hosted_only_knob CLASSIFIER_ROUTE_MODEL '')"
+        "HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL=$(_hosted_only_safeguards_judge)"
+        "HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_TIMEOUT_SECONDS=$(_hosted_only_knob SAFEGUARDS_CLASSIFIER_TIMEOUT_SECONDS 30)"
         "HOSTED_ONLY_QUOTA_MONTH_TZ=$(_hosted_only_knob QUOTA_MONTH_TZ UTC)"
     )
 }

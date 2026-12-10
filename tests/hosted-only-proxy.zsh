@@ -251,4 +251,28 @@ launched_out=$(HOSTED_ONLY_SEARCH_MCP_URL=https://example.invalid/mcp _claude_ho
 launched_out=$(HOSTED_ONLY_SEARCH_MCP_URL= _claude_hosted_launch) || fail "launcher stub run (search mcp off)"
 [[ "$(jq -r '.mcpServers.parallel // "absent"' <<< "$launched_out")" == absent ]] || fail "empty HOSTED_ONLY_SEARCH_MCP_URL must disable the MCP: $launched_out"
 
+# --- safeguards judge resolution: knob-and-default chain, immune to stale
+# _hop_* residue. claude-hosted-only-kill runs _hosted_only_proxy_vars in the
+# INTERACTIVE shell, and an EnMaaS launch SUBSHELL inherits those globals while
+# resolving the judge WITHOUT proxy_vars (_hosted_only_go_shared_env). A slot
+# fallback in the resolver — first or last — let a pre-knob-change or
+# pre-knob-CLEAR _hop_deepseek diverge from _claude_enmaas_deepseek_id's
+# identical chain, which the fresh route table serves: unservable judge,
+# silent feature-off (CodeRabbit review, PR 670 discussions r4874453543/r4874626409).
+unset HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL GLM_HYBRID_SAFEGUARDS_CLASSIFIER_MODEL \
+    HOSTED_ONLY_GLM_MODEL GLM_HYBRID_MODEL HOSTED_ONLY_DEEPSEEK_MODEL GLM_HYBRID_DEEPSEEK_MODEL
+typeset -g _hop_deepseek=OLD/INTERACTIVE/RESIDUE _hop_glm=OLD/INTERACTIVE/GLM
+got=$(HOSTED_ONLY_DEEPSEEK_MODEL=NEW/DEEPSEEK _hosted_only_safeguards_judge)
+[[ "$got" == NEW/DEEPSEEK ]] || fail "judge must follow a changed slot knob over stale _hop_deepseek: $got"
+got=$(_hosted_only_safeguards_judge)
+[[ "$got" == rits/deepseek-ai/DeepSeek-V4.1-Flash-1017 ]] || fail "cleared slot knob must fall to the built-in default, not stale _hop_deepseek: $got"
+[[ "$got" == "${HOSTED_ONLY_DEEPSEEK_MODEL:-${GLM_HYBRID_DEEPSEEK_MODEL:-rits/deepseek-ai/DeepSeek-V4.1-Flash-1017}}" ]] || fail "judge default must equal _claude_enmaas_deepseek_id's chain (routes and judge move together): $got"
+got=$(HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL=glm _hosted_only_safeguards_judge)
+[[ "$got" == rits/zai-org/glm-5-3 ]] || fail "short-name glm must resolve the built-in default slot, not stale _hop_glm: $got"
+# the shared-env entry the EnMaaS controller exports: same immunity inside
+# the command-substitution subshell where the residue lives in production
+got=$(_hosted_only_go_shared_env > /dev/null; print -r -- "${${_hog_shared[(r)HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL=*]}#*=}")
+[[ "$got" == rits/deepseek-ai/DeepSeek-V4.1-Flash-1017 ]] || fail "shared-env judge entry must ignore stale _hop_ residue: $got"
+unset _hop_deepseek _hop_glm
+
 print -r -- "ok hosted-only-proxy"

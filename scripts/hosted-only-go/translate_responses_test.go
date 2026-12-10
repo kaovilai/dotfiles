@@ -508,12 +508,16 @@ func TestResponsesStream(t *testing.T) {
 			want: want{blocks: []string{"text:cut off"}, stop: "end_turn"},
 		},
 		{
+			// GHAS review (dotfiles#670): an EOF cut during a tool call must
+			// read as a CUT (max_tokens), never a synthesized tool_use — the
+			// safeguards wrap must not judge unconfirmed calls complete.
+			// Text-only cuts keep end_turn (the case above).
 			name: "EOF without terminal during tool call",
 			sse: respSSE(
 				"response.created", created,
 				"response.output_item.added", `{"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc","call_id":"c","name":"T"}}`,
 				"response.function_call_arguments.delta", `{"type":"response.function_call_arguments.delta","item_id":"fc","output_index":0,"delta":"{}"}`),
-			want: want{blocks: []string{"tool:c/T:{}"}, stop: "tool_use"},
+			want: want{blocks: []string{"tool:c/T:{}"}, stop: "max_tokens"},
 		},
 		{
 			name: "empty stream",

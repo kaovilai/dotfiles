@@ -2,7 +2,7 @@
   "providerInstances": {
     "claude_copilot": {
       "driver": "claudeAgent",
-      "displayName": "Claude · Copilot",
+      "displayName": "Claude \u00b7 Copilot",
       "environment": [
         {
           "name": "CLAUDE_CODE_FORK_SUBAGENT",
@@ -23,7 +23,7 @@
     },
     "claude_vertex": {
       "driver": "claudeAgent",
-      "displayName": "Claude · Vertex",
+      "displayName": "Claude \u00b7 Vertex",
       "environment": [
         {
           "name": "CLAUDE_CODE_FORK_SUBAGENT",
@@ -39,7 +39,7 @@
     },
     "claude_enmass": {
       "driver": "claudeAgent",
-      "displayName": "Claude · EnMaaS",
+      "displayName": "Claude \u00b7 EnMaaS",
       "environment": [
         {
           "name": "CLAUDE_CODE_FORK_SUBAGENT",
@@ -164,7 +164,7 @@
     },
     "codex_enmass": {
       "driver": "codex",
-      "displayName": "Codex · EnMaaS",
+      "displayName": "Codex \u00b7 EnMaaS",
       "enabled": true,
       "config": {
         "binaryPath": "@HOME@/.local/bin/codex-t3-enmaas",
@@ -244,7 +244,7 @@
     },
     "claude_glm_only": {
       "driver": "claudeAgent",
-      "displayName": "Claude · Hosted Only",
+      "displayName": "Claude \u00b7 Hosted Only",
       "environment": [
         {
           "name": "CLAUDE_CODE_FORK_SUBAGENT",
@@ -279,11 +279,6 @@
         {
           "name": "CLAUDE_CODE_SUBAGENT_MODEL_FORCE",
           "value": "1",
-          "sensitive": false
-        },
-        {
-          "name": "CLAUDE_CODE_AUTO_MODE_SERVER",
-          "value": "0",
           "sensitive": false
         }
       ],
@@ -368,7 +363,7 @@
     },
     "codex_glm_only": {
       "driver": "codex",
-      "displayName": "Codex · Hosted Only",
+      "displayName": "Codex \u00b7 Hosted Only",
       "enabled": true,
       "config": {
         "binaryPath": "@HOME@/.local/bin/codex-t3-hosted-only",

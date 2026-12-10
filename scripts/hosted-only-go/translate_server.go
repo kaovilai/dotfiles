@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"time"
@@ -11,7 +12,21 @@ import (
 // flushes each event and records the same usage/latency event streamResponse
 // does). Status 200 was already decided by the caller (errors are answered
 // before streaming starts).
-func (a *app) streamTranslated(w http.ResponseWriter, resp *http.Response, tr translator, path string, data map[string]any, requested, served string, started time.Time, usedFallback bool, fallbackReason string, userAgent string) {
+// sgTranslatorCut reports the translator's cut-stream provenance: a clean
+// EOF that never confirmed upstream completion (chat: no [DONE] and no
+// finish_reason; Responses: no response.completed). Either bridge marks the
+// whole observed call set truncated.
+func sgTranslatorCut(tr translator) bool {
+	switch t := tr.(type) {
+	case *chatTranslator:
+		return t.cut
+	case *responsesTranslator:
+		return t.cut
+	}
+	return false
+}
+
+func (a *app) streamTranslated(w http.ResponseWriter, resp *http.Response, tr translator, path string, data map[string]any, sgctx map[string]any, parent context.Context, requested, served string, started time.Time, usedFallback bool, fallbackReason string, userAgent string) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(http.StatusOK)
@@ -19,9 +34,41 @@ func (a *app) streamTranslated(w http.ResponseWriter, resp *http.Response, tr tr
 
 	var firstChunk int
 	var writeErr error
+	// Safeguards answering (safeguards.go): observe every emitted event for
+	// tool_use blocks; the terminal message_delta (the only one the
+	// translators emit, at the end of the stream) is held while the
+	// classifier runs, then carries safeguard_results in its delta. A
+	// blocking emit IS the hold: the upstream pump stalls on Flush until the
+	// verdict is written.
+	sgState := newSGStreamState()
 	emit := func(event string, payload []byte) error {
 		if firstChunk == 0 {
 			firstChunk = int(time.Since(started).Milliseconds())
+		}
+		if sgctx != nil {
+			if obj, derr := decodeObject(payload); derr == nil {
+				sgState.observe(obj)
+			}
+			if event == "message_delta" {
+				// The truncation invariant needs the terminal stop_reason here
+				// too: chat/Responses translators close every block before
+				// this event, so `open` alone never marks a max_tokens cut.
+				// A CUT chat stream (EOF with no [DONE] and no finish_reason)
+				// never confirmed completion for ANY block — with parallel
+				// tool calls the last-block heuristic would let earlier
+				// parseable partials reach the judge — so the whole set is
+				// marked truncated from the translator's provenance flag.
+				if obj, derr := decodeObject(payload); derr == nil {
+					if sgTranslatorCut(tr) {
+						sgState.markAllTruncated()
+					} else {
+						sgState.markMaxTokens(asString(asMap(obj["delta"])["stop_reason"]))
+					}
+				}
+				if results := a.sgJudgeAndMap(parent, data, sgctx, sgState.collected()); results != nil {
+					payload = sgPatchMessageDeltaPayload(payload, results)
+				}
+			}
 		}
 		if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, payload); err != nil {
 			writeErr = err

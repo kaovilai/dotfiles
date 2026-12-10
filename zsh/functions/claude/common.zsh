@@ -104,12 +104,31 @@ _claude_copilot_unset_env() {
 # the T3 capture bridge and the openshell invoke; a non-zero inherited value
 # is overridden on purpose.
 _claude_endpoint_guard() {
-    [[ -n "${ANTHROPIC_BASE_URL-}" || -n "${ANTHROPIC_VERTEX_BASE_URL-}" ]] && export CLAUDE_CODE_AUTO_MODE_SERVER=0
+    # A provider whose gateway answers the safeguards protocol server-side
+    # (hosted-only-go with HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL set)
+    # exports CLAUDE_PROVIDER_AUTO_MODE_SERVER set to its own base URL:
+    # sessions then ASK for server-side auto-mode review instead of pinning
+    # the client classifier (which retires ~2027-01, dotfiles#669). The guard
+    # is an ENDPOINT-SCOPED handshake: the marker must name the exact base
+    # URL of the endpoint it vouches for, so an ambient marker value leaked
+    # from other tooling (or copied out of the docs into a zshrc) can never
+    # un-guard a different gateway such as the vertex or copilot flavors.
+    if [[ -n "${ANTHROPIC_BASE_URL-}" ]]; then
+        [[ "${CLAUDE_PROVIDER_AUTO_MODE_SERVER-}" == "$ANTHROPIC_BASE_URL" ]] \
+            || export CLAUDE_CODE_AUTO_MODE_SERVER=0
+    elif [[ -n "${ANTHROPIC_VERTEX_BASE_URL-}" ]]; then
+        export CLAUDE_CODE_AUTO_MODE_SERVER=0
+    fi
     return 0
 }
 
 _claude_invoke() {
     _claude_endpoint_guard
+    # Consume the per-provider marker here: it is a one-invocation handshake
+    # with the guard, never ambient env. Left exported it would leak into the
+    # claude child and make an inner launch of another provider (claude-enmaas,
+    # claude-copilot, claude-vertex) skip the guard's forced 0.
+    unset CLAUDE_PROVIDER_AUTO_MODE_SERVER
     # CLAUDE_PROVIDER_DISPATCHED tells the claude-dispatch PATH shim
     # (scripts/claude-dispatch.zsh) this invocation was already prepared by a
     # claude-<backend> wrapper, so it execs the native binary instead of

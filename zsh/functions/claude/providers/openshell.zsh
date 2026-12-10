@@ -289,6 +289,7 @@ _claude_openshell_finish() {
 _claude_openshell_invoke() {
     emulate -L zsh
     _claude_endpoint_guard
+    unset CLAUDE_PROVIDER_AUTO_MODE_SERVER  # one-invocation handshake: see common.zsh
     setopt localtraps
     # The exec child must stay in the terminal's process group (same reason
     # as claude-enmaas) while this shell waits on it interruptibly.
