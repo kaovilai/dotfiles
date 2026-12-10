@@ -114,7 +114,11 @@ func sgHarnessNew(t *testing.T, judgeReply string) *sgHarness {
 	cfg.GLM = "glm"
 	cfg.DeepSeek = "judge"
 	cfg.Aliases = map[string]struct{}{}
-	cfg.SafeguardsClassifierModel = "judge"
+	if v, ok := os.LookupEnv("HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL"); ok {
+		cfg.SafeguardsClassifierModel = sgNormOff(v) // the real load-time normalization
+	} else {
+		cfg.SafeguardsClassifierModel = "judge"
+	}
 	cfg.SafeguardsTimeoutSec = 2
 	h.judgeReplyFn = func(string) string { return judgeReply }
 	h.app = newApp(cfg)
@@ -552,5 +556,31 @@ func TestSafeguardsStreamingCRLFFraming(t *testing.T) {
 	}
 	if !sawResults {
 		t.Fatalf("CRLF stream never yielded injected results:\n%s", rec.Body.String())
+	}
+}
+
+// The documented rollback value ("none") must be OFF in every consumer, not
+// an unservable literal judge id (GHAS review, dotfiles#670).
+func TestSafeguardsNoneNormalizesOff(t *testing.T) {
+	for _, in := range []string{"", "none", "off", " none "} {
+		if got := sgNormOff(in); got != "" {
+			t.Fatalf("sgNormOff(%q) = %q, want empty", in, got)
+		}
+	}
+	// Through the real path: the knob env reaches loadConfig, which normalizes.
+	t.Setenv("HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL", "none")
+	h := sgHarnessNew(t, sgGoodJudgeReply)
+	if h.app.cfg.SafeguardsClassifierModel != "" {
+		t.Fatalf("load-time normalization left the judge knob as %q", h.app.cfg.SafeguardsClassifierModel)
+	}
+	rec := sgPost(t, h, sgRequestBody)
+	if rec.Code != 200 {
+		t.Fatalf("status %d", rec.Code)
+	}
+	if !h.seenSafeguards {
+		t.Fatal("none must behave as feature-off: field forwarded verbatim")
+	}
+	if strings.Contains(rec.Body.String(), "safeguard_results") {
+		t.Fatal("none must behave as feature-off: no injection")
 	}
 }

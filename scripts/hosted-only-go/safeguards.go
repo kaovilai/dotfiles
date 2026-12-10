@@ -44,6 +44,19 @@ const (
 	sgClassifierMaxTokens  = 4096
 )
 
+// sgNormOff normalizes the documented off values: the launcher maps `none`
+// to empty for the claude flavor, but the enmaas controller and any other
+// consumer forward the knob verbatim, and a literal "none" reaching the
+// judge lookup is an unservable id — failing safe, but by accident rather
+// than by contract. Normalize at config load so every path agrees.
+func sgNormOff(v string) string {
+	switch strings.TrimSpace(v) {
+	case "", "none", "off":
+		return ""
+	}
+	return v
+}
+
 // extractSafeguards removes the `safeguards` field from a Messages request
 // and returns the first dangerous_tool_use entry's classifier_context. A nil
 // return means: not present, empty, or malformed — leave everything alone.

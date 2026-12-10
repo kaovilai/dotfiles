@@ -331,7 +331,7 @@ func loadConfig(flavor, port, runtimeDir string) *config {
 		OutageRewrite:             boolKnob("OUTAGE_REWRITE", true),
 		SearchNudge:               boolKnob("SEARCH_NUDGE", true),
 		ClassifierRouteModel:      knob("CLASSIFIER_ROUTE_MODEL", ""),
-		SafeguardsClassifierModel: knob("SAFEGUARDS_CLASSIFIER_MODEL", ""),
+		SafeguardsClassifierModel: sgNormOff(knob("SAFEGUARDS_CLASSIFIER_MODEL", "")),
 		SafeguardsTimeoutSec:      intKnob("SAFEGUARDS_CLASSIFIER_TIMEOUT_SECONDS", 30, 1),
 		MaxModelLen:               intKnob("MAX_MODEL_LEN", 1048576, 1024),
 		OutputReserve:             intKnob("OUTPUT_RESERVE", 512, 0),
