@@ -1008,12 +1008,15 @@ func TestSafeguardsHeldOpenUpstreamReleasesAtMessageStop(t *testing.T) {
 		"data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":3}}\n\n" +
 		"event: message_stop\n" +
 		"data: {\"type\":\"message_stop\"}\n\n"
-	// Hijacked-conn ownership transfers through a channel: the handler
-	// publishes the conn exactly once (buffered, never blocks), the test
-	// drains it after the proxy responds - no shared-variable race, no
-	// leaked conn (CodeRabbit review). A plain hang inside the handler
-	// would block httptest.Server.Close forever, hence the hijack.
-	connCh := make(chan net.Conn, 1)
+	// Hijacked-conn ownership transfers through an UNBUFFERED channel with
+	// a cancellation side door: cleanup either receives the conn (and closes
+	// it) or, on timeout, closes cleanupDone first so the handler closes the
+	// conn itself exactly once - no shared-variable race, and no leaked conn
+	// when the handler reaches Hijack() after cleanup already gave up
+	// (CodeRabbit review). A plain hang inside the handler would block
+	// httptest.Server.Close forever, hence the hijack.
+	connCh := make(chan net.Conn)
+	cleanupDone := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("content-type", "text/event-stream")
 		_, _ = w.Write([]byte(frames))
@@ -1022,11 +1025,19 @@ func TestSafeguardsHeldOpenUpstreamReleasesAtMessageStop(t *testing.T) {
 		}
 		if hj, ok := w.(http.Hijacker); ok {
 			if c, _, err := hj.Hijack(); err == nil && c != nil {
-				connCh <- c
+				select {
+				case connCh <- c:
+					// ownership now with cleanup
+				case <-cleanupDone:
+					// cleanup gave up waiting: close it here so the
+					// buffered send can't strand an open conn
+					_ = c.Close()
+				}
 			}
 		}
 	}))
 	defer func() {
+		close(cleanupDone)
 		select {
 		case c := <-connCh:
 			_ = c.Close()
