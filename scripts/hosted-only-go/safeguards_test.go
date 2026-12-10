@@ -1135,3 +1135,21 @@ func TestSafeguardsEmptyOrUnknownEntryStillStrips(t *testing.T) {
 		t.Fatal("sanity: dangerous_tool_use lost its injection after the strip refactor")
 	}
 }
+
+// A text-only reply with an UNSERVABLE judge stays feature-off: the zero-call
+// fast path must not inject an empty result set (CodeRabbit review,
+// dotfiles#670 — the last gap in the servability contract).
+func TestSafeguardsUnservableJudgeTextOnlyNoInjection(t *testing.T) {
+	h := sgHarnessNew(t, sgGoodJudgeReply)
+	h.app.cfg.SafeguardsClassifierModel = "nosuch-model"
+	h.mainReply = `{"id":"m","type":"message","role":"assistant","model":"glm",` +
+		`"content":[{"type":"text","text":"no tools"}],` +
+		`"stop_reason":"end_turn","usage":{"input_tokens":9,"output_tokens":3}}`
+	rec := sgPost(t, h, sgRequestBody)
+	if rec.Code != 200 {
+		t.Fatalf("status %d", rec.Code)
+	}
+	if strings.Contains(rec.Body.String(), "safeguard_results") {
+		t.Fatal("unservable judge must never inject, even on tool-free replies")
+	}
+}

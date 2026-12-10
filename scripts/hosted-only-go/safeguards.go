@@ -753,17 +753,19 @@ func sgParseVerdicts(text string) (map[string]any, error) {
 // empty verdict set with no classifier call (the documented fast path).
 func (a *app) sgJudgeAndMap(parent context.Context, parentData map[string]any, sgctx map[string]any, calls []*sgCall) []any {
 	verdicts := map[string]any{}
-	if len(calls) == 0 {
-		return sgResults(verdicts)
-	}
-	// Servability is checked BEFORE the fast-path partition: a reply whose
-	// calls are all truncated/oversized would otherwise short-circuit below
-	// without ever reaching sgJudge's resolution, injecting
-	// input_too_long/truncated verdicts from an unservable judge — violating
-	// the documented unservable = feature-off contract (CodeRabbit review,
-	// dotfiles#670).
+	// Servability is checked BEFORE every fast-path return: a text-only
+	// (zero-call) reply and an all-truncated/oversized reply would otherwise
+	// short-circuit below without ever reaching sgJudge's resolution,
+	// injecting empty-or-error result sets from an unservable judge — the
+	// documented unservable contract is feature-off, NO injection
+	// (CodeRabbit review, dotfiles#670: the zero-call return was the last
+	// gap). A servable judge keeps the fast path: empty verdict set for a
+	// tool-free reply, zero judge calls.
 	if !a.sgServable() {
 		return nil
+	}
+	if len(calls) == 0 {
+		return sgResults(verdicts)
 	}
 	// Broken calls (streamed input that did not parse, or a stream that died
 	// mid-block) are never sent to the classifier (LiteLLM: "The proxy never
