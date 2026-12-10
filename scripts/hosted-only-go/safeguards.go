@@ -215,6 +215,20 @@ func (s *sgStreamState) markMaxTokens(stopReason string) {
 	}
 }
 
+// markAllTruncated marks EVERY observed call broken (CodeRabbit follow-up,
+// dotfiles#670): a cut chat stream never confirmed completion for any of its
+// blocks — finishUp closes them all on EOF — so with parallel tool calls the
+// "last block" heuristic of markMaxTokens would let earlier parseable partial
+// arguments reach the judge as complete calls. The translated cut path uses
+// this instead of stop_reason inference.
+func (s *sgStreamState) markAllTruncated() {
+	for _, idx := range s.order {
+		if call := s.calls[idx]; call != nil {
+			call.broken = true
+		}
+	}
+}
+
 // collected returns the observed calls in block order; streamed input that
 // does not parse (or a stream that died mid-block) is marked broken, which
 // maps to unavailable/truncated while the rest still get verdicts.

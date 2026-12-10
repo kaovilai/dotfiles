@@ -371,7 +371,13 @@ _hosted_only_safeguards_judge() {
     # chains — the same defaults _hosted_only_proxy_vars itself resolves.
     local glm="${_hop_glm:-${HOSTED_ONLY_GLM_MODEL:-${GLM_HYBRID_MODEL:-rits/zai-org/glm-5-3}}}"
     local ds="${_hop_deepseek:-${HOSTED_ONLY_DEEPSEEK_MODEL:-${GLM_HYBRID_DEEPSEEK_MODEL:-rits/deepseek-ai/DeepSeek-V4.1-Flash-1017}}}"
-    local v="${HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL:-$ds}"
+    local v="${HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL-$ds}"
+    # ^ single dash, NOT ":-": the resolver EXPORTS its empty answer for the
+    # off values, and ":-" treats exported-empty as unset — re-resolving
+    # (launchers after the shared choke point, the shared-env entry, the
+    # helpers) would roll the explicit rollback value FORWARD to the default
+    # model and arm server review against a feature-off daemon (CodeRabbit
+    # review, dotfiles#670). "-" preserves empty across repeated resolution.
     v="${v%\[1m\]}"
     case "$v" in
         (none|off) v="" ;;

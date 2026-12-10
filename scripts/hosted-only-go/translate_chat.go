@@ -15,7 +15,14 @@ import (
 
 // chatTranslator bridges Messages <-> OpenAI chat completions
 // (POST /v1/chat/completions). One instance serves one request.
-type chatTranslator struct{}
+// chatTranslator bridges Messages clients to chat-dialect deployments. Cut
+// is set by Stream when the upstream ended without [DONE] and without any
+// finish_reason (generation never confirmed completion): the safeguards
+// translation wrap reads it to mark every observed call truncated, not just
+// the last block the stop_reason heuristic covers.
+type chatTranslator struct {
+	cut bool
+}
 
 func newChatTranslator() translator { return &chatTranslator{} }
 
@@ -793,6 +800,7 @@ func (t *chatTranslator) Stream(r io.Reader, emit func(string, []byte) error, mo
 	// complete). A stream that sent [DONE] or a finish_reason stays on the
 	// existing mapping.
 	s.cut = !s.sawDone && s.finish == ""
+	t.cut = s.cut // the safeguards translation wrap reads it (all-calls truncation)
 	if e := s.finishUp(); e != nil {
 		return s.usage, e
 	}

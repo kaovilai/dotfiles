@@ -39,8 +39,17 @@ func (a *app) streamTranslated(w http.ResponseWriter, resp *http.Response, tr tr
 				// The truncation invariant needs the terminal stop_reason here
 				// too: chat/Responses translators close every block before
 				// this event, so `open` alone never marks a max_tokens cut.
+				// A CUT chat stream (EOF with no [DONE] and no finish_reason)
+				// never confirmed completion for ANY block — with parallel
+				// tool calls the last-block heuristic would let earlier
+				// parseable partials reach the judge — so the whole set is
+				// marked truncated from the translator's provenance flag.
 				if obj, derr := decodeObject(payload); derr == nil {
-					sgState.markMaxTokens(asString(asMap(obj["delta"])["stop_reason"]))
+					if ct, isChat := tr.(*chatTranslator); isChat && ct.cut {
+						sgState.markAllTruncated()
+					} else {
+						sgState.markMaxTokens(asString(asMap(obj["delta"])["stop_reason"]))
+					}
 				}
 				if results := a.sgJudgeAndMap(parent, data, sgctx, sgState.collected()); results != nil {
 					payload = sgPatchMessageDeltaPayload(payload, results)

@@ -703,3 +703,65 @@ func TestSafeguardsChatCutStreamMarksTruncated(t *testing.T) {
 		t.Fatalf("a cut chat stream must not report a completed tool_use:\n%s", joined)
 	}
 }
+
+// A CUT chat stream with MULTIPLE tool calls: every call is unconfirmed
+// (finishUp closed all blocks on EOF), so the wrapper must mark the whole set
+// truncated — not just the last block — and never call the judge
+// (CodeRabbit follow-up, dotfiles#670).
+func TestSafeguardsChatCutStreamParallelCallsAllTruncated(t *testing.T) {
+	chatSSE := "data: {\"id\":\"c\",\"choices\":[{\"delta\":{\"tool_calls\":[" +
+		"{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"Bash\",\"arguments\":\"{\\\"command\\\":\\\"ls\\\"}\"}}," +
+		"{\"index\":1,\"id\":\"call_2\",\"type\":\"function\",\"function\":{\"name\":\"Bash\",\"arguments\":\"{\\\"command\\\":\\\"pwd\\\"}\"}}" +
+		"]}}]}\n\n" // EOF: no finish_reason chunk, no [DONE]
+	h := sgHarnessNew(t, sgGoodJudgeReply)
+	// Route the MAIN model through a chat-dialect deployment so the response
+	// session rides the translator + wrap.
+	route := func(name, dialect string) map[string]any {
+		return map[string]any{"model_name": name, "litellm_params": map[string]any{"model": dialect + "/" + name, "api_base": h.url}}
+	}
+	doc := map[string]any{"model_list": []any{route("glm", "openai"), route("judge", "openai")},
+		"general_settings": map[string]any{"master_key": "x"}}
+	path := filepath.Join(t.TempDir(), "routes2.json")
+	if err := os.WriteFile(path, marshal(doc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	routes, err := loadRouteTable(path, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.app.cfg.Routes = routes
+	h.mainSSE = chatSSE
+	rec := sgPost(t, h, `{"model":"glm","max_tokens":16,"stream":true,`+
+		`"messages":[{"role":"user","content":"x"}],`+
+		`"safeguards":[{"type":"dangerous_tool_use","classifier_context":{"v":1}}]}`)
+	if rec.Code != 200 {
+		t.Fatalf("status %d", rec.Code)
+	}
+	for _, line := range strings.Split(rec.Body.String(), "\n") {
+		if !strings.HasPrefix(line, "data: {") {
+			continue
+		}
+		var obj map[string]any
+		if json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &obj) != nil {
+			continue
+		}
+		if asString(obj["type"]) == "message_delta" {
+			results := asList(asMap(obj["delta"])["safeguard_results"])
+			if len(results) == 0 {
+				t.Fatalf("no injected results:\n%s", rec.Body.String())
+			}
+			uses := asMap(asMap(results[0])["status"])["tool_uses"]
+			for _, id := range []string{"call_1", "call_2"} {
+				v := asMap(asMap(uses)[id])
+				if asString(v["type"]) != "unavailable" || asString(v["reason"]) != "truncated" {
+					t.Fatalf("cut-stream call %s must be unavailable/truncated, got %v", id, v)
+				}
+			}
+			if h.calls["judge"] != 0 {
+				t.Fatal("a cut stream must never reach the judge")
+			}
+			return
+		}
+	}
+	t.Fatalf("no message_delta in stream:\n%s", rec.Body.String())
+}
