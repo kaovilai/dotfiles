@@ -615,15 +615,17 @@ func (a *app) sgJudge(parent context.Context, parentData map[string]any, sgctx m
 		errText = "classifier answer carries an error: " + truncate(string(marshal(e)), 200)
 		return map[string]any{}, "error"
 	}
-	status, ok = http.StatusOK, true
-
 	// Parse verdicts: first { … last } (chatter/fences tolerated, LiteLLM
 	// _parse_classifier_output). Anything malformed is unavailable/error.
+	// Success is recorded only after the parse: a judge reply that reached us
+	// but yielded no usable JSON is a failed classifier call in the usage
+	// log, not a 200-ok one (CodeRabbit review, dotfiles#670).
 	verdicts, perr := sgParseVerdicts(sgText(obj))
 	if perr != nil {
 		errText = perr.Error()
 		return map[string]any{}, "error"
 	}
+	status, ok = http.StatusOK, true
 	return verdicts, ""
 }
 
