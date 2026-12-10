@@ -925,6 +925,21 @@ func TestSafeguardsNoDelimiterBodyBounded(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), "rate_limit_error") {
 		t.Fatalf("a capped frame must terminate via the stream-error path:\n%.200s", rec.Body.String())
 	}
+	// The unterminated frame is DISCARDED, not flushed in front of the error
+	// event: every parseable event in the body is well-formed SSE, and none
+	// of the delimiter-less garbage (megabytes of 'x') reaches the client
+	// (CodeRabbit follow-up, dotfiles#670).
+	if strings.Contains(rec.Body.String(), "xxxx") {
+		t.Fatalf("cap-break garbage must be discarded, not flushed:\nbody starts %.120s, len %d", rec.Body.String()[:0], rec.Body.Len())
+	}
+	for _, chunk := range strings.Split(rec.Body.String(), "\n\n") {
+		if strings.TrimSpace(chunk) == "" {
+			continue
+		}
+		if !strings.Contains(chunk, "event:") || !strings.Contains(chunk, "data:") {
+			t.Fatalf("non-SSE chunk in cap-break response: %.120q", chunk)
+		}
+	}
 }
 
 // Set-aware config: an explicit-empty modern knob beats a stale legacy id.

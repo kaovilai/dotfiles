@@ -1033,11 +1033,16 @@ pump:
 			}
 		}
 	}
-	if writeErr == nil && len(pending) > 0 {
-		// Whatever remained un-terminated (a final frame that never saw its
-		// blank line, or bytes beyond the held terminal delta): flushing it
-		// verbatim keeps the byte stream honest — dropping it would make
-		// Claude Code treat the response as a dropped connection.
+	if writeErr == nil && readErr == nil && len(pending) > 0 {
+		// Whatever remained un-terminated after a CLEAN EOF and a complete
+		// held tail: flushing it verbatim keeps the byte stream honest —
+		// dropping it would make Claude Code treat the response as a dropped
+		// connection. On a read error the partial frame is DISCARDED
+		// instead: it is an incomplete frame (possibly megabytes of
+		// delimiter-less garbage ahead of the error event), and the retry
+		// channel is the parseable `event: error` the path below emits — a
+		// malformed partial smeared in front of it helps nobody
+		// (CodeRabbit, dotfiles#670).
 		write(pending)
 	}
 done:
