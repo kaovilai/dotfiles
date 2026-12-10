@@ -225,18 +225,14 @@ _hosted_only_proxy_vars() {
           && "$_hop_glm" != *Muse-Spark-Open* && "$_hop_deepseek" != *Muse-Spark-Open* ]]; then
         print -ru2 -- "hosted-only: ALIAS_MODELS is set without rits/meta-models/Muse-Spark-Open-816B-A42B-NVFP4 — sessions that stored the retired Muse id will get 400 on continue; add it to the list."
     fi
-    # The safeguards judge resolves HERE, at the single choke point every
-    # ensure / fingerprint / staleness / dry-run path shares (GHAS review,
-    # dotfiles#670): resolving only in the two launchers left every
-    # non-launcher path (the proxy restart helpers, the
-    # llm-proxy-restart-required staleness checks, llm-proxy-sync on every
-    # fleet-sync pass, the GHA workflow) hashing the knob empty — a
-    # feature-OFF fingerprint against the launchers' feature-ON one, so the
-    # daemon read stale from each helper forever and the sync idle-restart
-    # would silently disable the judge while launched sessions kept asking.
-    # Resolution is idempotent; the launchers' own direct calls stay
-    # consistent (their resolved exports re-resolve to themselves).
-    _hosted_only_safeguards_judge >/dev/null
+    # The safeguards judge is resolved by the shared-env list's own entry
+    # (through the value-only resolver) — never as an export here: this
+    # function also runs in the user's interactive shell via the stop helpers,
+    # and persisting today's fallback id as an exported "user setting" would
+    # pin the judge across a slot swap (CodeRabbit review). Every
+    # fingerprint/ensure/helper path derives the same value from the shared
+    # entry; the launchers export their resolved value in their own
+    # (ephemeral) launch subshell.
 }
 
 # A pin of a retired id (or a claude-* alias) is still a real request: the proxy

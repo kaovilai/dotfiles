@@ -315,35 +315,44 @@ func loadConfig(flavor, port, runtimeDir string) *config {
 	}
 
 	return &config{
-		Flavor:                    flavor,
-		Port:                      port,
-		RuntimeDir:                runtimeDir,
-		Token:                     knob("PROXY_TOKEN", "hosted-only-local"),
-		GLM:                       glmModel,
-		DeepSeek:                  dsModel,
-		Aliases:                   aliases,
-		BaseURL:                   base,
-		APIKey:                    apiKey,
-		Vertex:                    flavor == "vertex",
-		VisionFallback:            boolKnob("VISION_FALLBACK", true),
-		FallbackOn:                boolKnob("FALLBACK", true),
-		LimitRewrite:              boolKnob("LIMIT_REWRITE", true),
-		OutageRewrite:             boolKnob("OUTAGE_REWRITE", true),
-		SearchNudge:               boolKnob("SEARCH_NUDGE", true),
-		ClassifierRouteModel:      knob("CLASSIFIER_ROUTE_MODEL", ""),
-		SafeguardsClassifierModel: sgNormOff(knob("SAFEGUARDS_CLASSIFIER_MODEL", "")),
-		SafeguardsTimeoutSec:      intKnob("SAFEGUARDS_CLASSIFIER_TIMEOUT_SECONDS", 30, 1),
-		MaxModelLen:               intKnob("MAX_MODEL_LEN", 1048576, 1024),
-		OutputReserve:             intKnob("OUTPUT_RESERVE", 512, 0),
-		MinOutput:                 intKnob("MIN_OUTPUT", 16000, 1),
-		BytesPerToken:             floatKnob("BYTES_PER_TOKEN", 3),
-		ImageBudget:               intKnob("IMAGE_BUDGET_BYTES", 2500000, 0),
-		ImageWindowTurns:          intKnob("IMAGE_WINDOW_TURNS", 6, 0),
-		ImageTokens:               intKnob("IMAGE_TOKENS", 2500, 1),
-		ImageCacheDays:            intKnob("IMAGE_CACHE_DAYS", 1, 0),
-		ImageCacheDir:             imageCacheDir(),
-		AttachmentsDir:            os.Getenv("HOME") + "/.t3/userdata/attachments",
-		DefaultRetry:              intKnob("RATE_LIMIT_DEFAULT_RETRY_SECONDS", 60, 1),
+		Flavor:               flavor,
+		Port:                 port,
+		RuntimeDir:           runtimeDir,
+		Token:                knob("PROXY_TOKEN", "hosted-only-local"),
+		GLM:                  glmModel,
+		DeepSeek:             dsModel,
+		Aliases:              aliases,
+		BaseURL:              base,
+		APIKey:               apiKey,
+		Vertex:               flavor == "vertex",
+		VisionFallback:       boolKnob("VISION_FALLBACK", true),
+		FallbackOn:           boolKnob("FALLBACK", true),
+		LimitRewrite:         boolKnob("LIMIT_REWRITE", true),
+		OutageRewrite:        boolKnob("OUTAGE_REWRITE", true),
+		SearchNudge:          boolKnob("SEARCH_NUDGE", true),
+		ClassifierRouteModel: knob("CLASSIFIER_ROUTE_MODEL", ""),
+		// Set-aware: an exported-empty modern value (the zsh resolver's
+		// answer for the off words, or an explicit disable) must WIN over a
+		// stale legacy GLM_HYBRID_ id instead of falling through knob()'s
+		// fallback chain (CodeRabbit, dotfiles#670).
+		SafeguardsClassifierModel: func() string {
+			if v, ok := knobSet("SAFEGUARDS_CLASSIFIER_MODEL"); ok {
+				return sgNormOff(v)
+			}
+			return sgNormOff(knob("SAFEGUARDS_CLASSIFIER_MODEL", ""))
+		}(),
+		SafeguardsTimeoutSec: intKnob("SAFEGUARDS_CLASSIFIER_TIMEOUT_SECONDS", 30, 1),
+		MaxModelLen:          intKnob("MAX_MODEL_LEN", 1048576, 1024),
+		OutputReserve:        intKnob("OUTPUT_RESERVE", 512, 0),
+		MinOutput:            intKnob("MIN_OUTPUT", 16000, 1),
+		BytesPerToken:        floatKnob("BYTES_PER_TOKEN", 3),
+		ImageBudget:          intKnob("IMAGE_BUDGET_BYTES", 2500000, 0),
+		ImageWindowTurns:     intKnob("IMAGE_WINDOW_TURNS", 6, 0),
+		ImageTokens:          intKnob("IMAGE_TOKENS", 2500, 1),
+		ImageCacheDays:       intKnob("IMAGE_CACHE_DAYS", 1, 0),
+		ImageCacheDir:        imageCacheDir(),
+		AttachmentsDir:       os.Getenv("HOME") + "/.t3/userdata/attachments",
+		DefaultRetry:         intKnob("RATE_LIMIT_DEFAULT_RETRY_SECONDS", 60, 1),
 		// Default 21600 (6 h) matches Claude Code's watchdog persistent-wait
 		// cap: the launchers run CLAUDE_CODE_RETRY_WATCHDOG=1, so a rewritten
 		// 429 with a reset inside 6 h is waited out in-process instead of

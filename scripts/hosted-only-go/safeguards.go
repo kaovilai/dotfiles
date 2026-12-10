@@ -267,19 +267,29 @@ func sgFrameEnd(pending []byte) int {
 	}
 }
 
-// frameDataObject parses the data: JSON of one complete SSE frame.
+// frameDataObject parses the data: JSON of one complete SSE frame. SSE
+// permits a payload split across multiple `data:` lines (joined with \n per
+// the spec), so all data lines are joined before decoding — a split
+// `{"type":"message_delta",` / `"delta":{...}}` pair must still decode, or
+// the terminal frame would pass through unpatched (CodeRabbit, dotfiles#670).
 func frameDataObject(frame []byte) map[string]any {
+	var payload bytes.Buffer
 	for _, line := range bytes.Split(frame, []byte("\n")) {
 		line = bytes.TrimSpace(line)
 		if !bytes.HasPrefix(line, []byte("data:")) {
 			continue
 		}
-		payload := bytes.TrimSpace(bytes.TrimPrefix(line, []byte("data:")))
-		var obj map[string]any
-		if json.Unmarshal(payload, &obj) == nil {
-			return obj
+		if payload.Len() > 0 {
+			payload.WriteByte('\n')
 		}
+		payload.Write(bytes.TrimSpace(bytes.TrimPrefix(line, []byte("data:"))))
+	}
+	if payload.Len() == 0 {
 		return nil
+	}
+	var obj map[string]any
+	if json.Unmarshal(payload.Bytes(), &obj) == nil {
+		return obj
 	}
 	return nil
 }
@@ -477,6 +487,27 @@ func sgToolResultText(block map[string]any) string {
 	return ""
 }
 
+// sgServable reports whether the configured judge resolves to something this
+// proxy could serve (mirrors sgJudge's early-outs; a full route/dialect
+// probe happens inside sgJudge). Unservable = feature-off.
+func (a *app) sgServable() bool {
+	model := a.cfg.SafeguardsClassifierModel
+	if model == "" {
+		return false
+	}
+	if _, ok := a.cfg.Aliases[model]; ok {
+		model = a.cfg.GLM
+	}
+	if a.cfg.Vertex {
+		return false
+	}
+	if a.cfg.Routes != nil {
+		_, explicit := a.cfg.Routes.entries[model]
+		return explicit
+	}
+	return a.cfg.allowedModel(model)
+}
+
 // sgJudge runs the nested classification call and returns per-ID verdicts.
 // Empty verdict map + failReason means the classifier call itself failed:
 // every judged call then maps to unavailable/<failReason>. A nil return
@@ -493,6 +524,9 @@ func (a *app) sgJudge(parent context.Context, parentData map[string]any, sgctx m
 	}
 	if _, ok := a.cfg.Aliases[model]; ok {
 		model = a.cfg.GLM
+	}
+	if !a.sgServable() {
+		return nil, ""
 	}
 	if a.cfg.Vertex {
 		// The vertex flavor reaches its upstream with ADC auth, not the
@@ -714,6 +748,15 @@ func (a *app) sgJudgeAndMap(parent context.Context, parentData map[string]any, s
 	verdicts := map[string]any{}
 	if len(calls) == 0 {
 		return sgResults(verdicts)
+	}
+	// Servability is checked BEFORE the fast-path partition: a reply whose
+	// calls are all truncated/oversized would otherwise short-circuit below
+	// without ever reaching sgJudge's resolution, injecting
+	// input_too_long/truncated verdicts from an unservable judge — violating
+	// the documented unservable = feature-off contract (CodeRabbit review,
+	// dotfiles#670).
+	if !a.sgServable() {
+		return nil
 	}
 	// Broken calls (streamed input that did not parse, or a stream that died
 	// mid-block) are never sent to the classifier (LiteLLM: "The proxy never

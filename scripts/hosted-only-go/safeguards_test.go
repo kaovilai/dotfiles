@@ -847,3 +847,102 @@ func TestSafeguardsResponsesCutStreamNeverFakesToolUse(t *testing.T) {
 		t.Fatal("sgTranslatorCut must see the responses cut flag")
 	}
 }
+
+// Oversized-only replies with an UNSERVABLE judge stay feature-off: the
+// fast-path partition must never bypass the servability contract
+// (CodeRabbit review, dotfiles#670).
+func TestSafeguardsUnservableJudgeOversizedOnlyNoInjection(t *testing.T) {
+	h := sgHarnessNew(t, sgGoodJudgeReply)
+	h.app.cfg.SafeguardsClassifierModel = "nosuch-model" // not in the route table
+	h.mainReply = `{"id":"m","type":"message","role":"assistant","model":"glm",` +
+		`"content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"` +
+		strings.Repeat("echo x; ", 12000) + `"}}],` +
+		`"stop_reason":"tool_use","usage":{"input_tokens":9,"output_tokens":3}}`
+	rec := sgPost(t, h, sgRequestBody)
+	if rec.Code != 200 {
+		t.Fatalf("status %d", rec.Code)
+	}
+	if strings.Contains(rec.Body.String(), "safeguard_results") {
+		t.Fatal("unservable judge must never inject, even oversized-only replies")
+	}
+	if h.calls["judge"] != 0 {
+		t.Fatalf("judge called %d times", h.calls["judge"])
+	}
+}
+
+// SSE permits payloads split across multiple data: lines: a terminal
+// message_delta split mid-JSON must still decode and inject
+// (CodeRabbit review, dotfiles#670).
+func TestSafeguardsMultiLineDataFrameStillPatched(t *testing.T) {
+	sse := "event: message_start\n" +
+		"data: {\"type\":\"message_start\",\"message\":{\"model\":\"glm\"}}\n\n" +
+		"event: content_block_start\n" +
+		"data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"Bash\",\"input\":{}}}\n\n" +
+		"event: content_block_stop\n" +
+		"data: {\"type\":\"content_block_stop\",\"index\":0}\n\n" +
+		"event: message_delta\n" +
+		"data: {\"type\":\"message_delta\",\n" +
+		"data: \"delta\":{\"stop_reason\":\"tool_use\"}}\n\n" +
+		"event: message_stop\n" +
+		"data: {\"type\":\"message_stop\"}\n\n"
+	h := sgHarnessNew(t, sgGoodJudgeReply)
+	h.mainSSE = sse
+	rec := sgPost(t, h, `{"model":"glm","max_tokens":16,"stream":true,`+
+		`"messages":[{"role":"user","content":"x"}],`+
+		`"safeguards":[{"type":"dangerous_tool_use","classifier_context":{"v":1}}]}`)
+	if rec.Code != 200 {
+		t.Fatalf("status %d", rec.Code)
+	}
+	for _, line := range strings.Split(rec.Body.String(), "\n") {
+		if !strings.HasPrefix(line, "data: ") {
+			continue
+		}
+		body := line[len("data: "):]
+		if strings.Contains(body, `"message_delta"`) {
+			if !strings.Contains(body, `"safeguard_results"`) || !strings.Contains(body, "\"toolu_1\"") {
+				t.Fatalf("split-payload terminal delta not patched:\n%s", body)
+			}
+			if h.calls["judge"] == 0 {
+				t.Fatal("split-payload frame must still collect the tool call")
+			}
+			return
+		}
+	}
+	t.Fatal("no terminal delta:\n" + rec.Body.String())
+}
+
+// A delimiter-less upstream body beyond the cap terminates through the
+// stream-error path (bounded memory), not an unbounded buffer.
+func TestSafeguardsNoDelimiterBodyBounded(t *testing.T) {
+	h := sgHarnessNew(t, sgGoodJudgeReply)
+	h.mainSSE = strings.Repeat("x", (16<<20)+1) // no \n at all
+	rec := sgPost(t, h, `{"model":"glm","max_tokens":16,"stream":true,`+
+		`"messages":[{"role":"user","content":"x"}],`+
+		`"safeguards":[{"type":"dangerous_tool_use","classifier_context":{"v":1}}]}`)
+	if rec.Code != 200 {
+		t.Fatalf("status %d", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "rate_limit_error") {
+		t.Fatalf("a capped frame must terminate via the stream-error path:\n%.200s", rec.Body.String())
+	}
+}
+
+// Set-aware config: an explicit-empty modern knob beats a stale legacy id.
+func TestSafeguardsExplicitEmptyBeatsLegacy(t *testing.T) {
+	t.Setenv("HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL", "")
+	t.Setenv("GLM_HYBRID_SAFEGUARDS_CLASSIFIER_MODEL", "rits/zai-org/glm-5-3")
+	t.Setenv("ENMAAS_API_KEY", "k")
+	t.Setenv("LLM_USAGE_DIR", t.TempDir())
+	cfg := loadConfig("claude", "0", t.TempDir())
+	if cfg.SafeguardsClassifierModel != "" {
+		t.Fatalf("explicit-empty modern lost to legacy: %q", cfg.SafeguardsClassifierModel)
+	}
+	// And without the modern var at all, legacy still applies.
+	t.Setenv("HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL", "") // stays empty set…
+	// unset the modern var instead
+	os.Unsetenv("HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL")
+	cfg2 := loadConfig("claude", "0", t.TempDir())
+	if cfg2.SafeguardsClassifierModel == "" {
+		t.Fatal("legacy fallback lost when modern unset")
+	}
+}

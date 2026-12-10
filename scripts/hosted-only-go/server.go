@@ -936,6 +936,11 @@ func (a *app) streamSafeguarded(w http.ResponseWriter, r *http.Request, resp *ht
 	state := newSGStreamState()
 	buf := make([]byte, 32*1024)
 	pending := []byte{}
+	// A pathological upstream that never sends a frame delimiter would grow
+	// `pending` unbounded (and sgFrameEnd rescans it every read). Cap it: a
+	// frame larger than this is not a message_delta we could patch anyway —
+	// answer through the stream-error path (CodeRabbit, dotfiles#670).
+	const sgMaxPending = 16 << 20
 	var tail [][]byte // held frames, first = terminal message_delta
 	holding := false
 	var firstChunk int
@@ -958,6 +963,10 @@ pump:
 		n, err := resp.Body.Read(buf)
 		if n > 0 {
 			pending = append(pending, buf[:n]...)
+			if len(pending) > sgMaxPending && sgFrameEnd(pending) < 0 {
+				readErr = errors.New("upstream SSE frame exceeded 16 MiB with no delimiter")
+				break
+			}
 			for {
 				end := sgFrameEnd(pending)
 				if end < 0 {
@@ -978,6 +987,15 @@ pump:
 						tail = append(tail, append([]byte(nil), frame...))
 						continue
 					}
+				}
+				if holding && obj != nil && asString(obj["type"]) == "message_stop" {
+					// Protocol completion: the client holds a complete reply;
+					// run classification and release the held tail NOW, not at
+					// transport EOF — an upstream that keeps the body open (or
+					// pings forever) must not stall an already-finished reply
+					// past any idle timeout (CodeRacket, dotfiles#670).
+					tail = append(tail, append([]byte(nil), frame...))
+					break pump
 				}
 				if !write(frame) {
 					break pump
