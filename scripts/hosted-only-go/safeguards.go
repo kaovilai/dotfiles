@@ -82,11 +82,12 @@ func extractSafeguards(data map[string]any) map[string]any {
 
 // sgCall is one tool_use block awaiting a verdict.
 type sgCall struct {
-	ID      string
-	Name    string
-	Partial string // accumulated input_json_delta bytes (or block input)
-	broken  bool   // streamed input did not parse: unavailable/truncated
-	open    bool   // stream ended before content_block_stop
+	ID        string
+	Name      string
+	Partial   string // accumulated input_json_delta bytes (or block input)
+	broken    bool   // streamed input did not parse: unavailable/truncated
+	open      bool   // stream ended before content_block_stop
+	oversized bool   // input over sgPendingInputCap: unavailable/input_too_long
 }
 
 // sgVerdicts is the per-ID classification outcome of one classifier call.
@@ -148,6 +149,7 @@ func sgCollectResponse(obj map[string]any) []*sgCall {
 		if call.ID == "" {
 			continue // an unidentifiable block can never receive a verdict
 		}
+		call.oversized = len(call.Partial) > sgPendingInputCap
 		calls = append(calls, call)
 	}
 	// LiteLLM: the last tool call of a reply that stopped at max_tokens is
@@ -228,6 +230,7 @@ func (s *sgStreamState) collected() []*sgCall {
 		// cut off, and the recompute alone would judge it complete.
 		call.broken = call.broken || call.open ||
 			(call.Partial != "" && !json.Valid([]byte(call.Partial)))
+		call.oversized = len(call.Partial) > sgPendingInputCap
 		out = append(out, call)
 	}
 	return out
@@ -332,12 +335,10 @@ const sgPendingInputCap = 64 << 10
 // valid JSON under the cap, else a JSON string of the capped raw text (never
 // an invalid RawMessage, which would corrupt the wrapping marshal).
 func boundedJSON(raw string) json.RawMessage {
-	if len(raw) <= sgPendingInputCap && json.Valid([]byte(raw)) {
+	if json.Valid([]byte(raw)) {
 		return json.RawMessage(raw)
 	}
-	if len(raw) > sgPendingInputCap {
-		raw = raw[:sgPendingInputCap] + "…"
-	}
+	// Invalid JSON (a formality here: oversized calls never reach the judge)
 	return json.RawMessage(string(marshal(raw)))
 }
 
@@ -695,9 +696,15 @@ func (a *app) sgJudgeAndMap(parent context.Context, parentData map[string]any, s
 	// while the rest still get judged.
 	var judged []*sgCall
 	for _, call := range calls {
-		if call.broken {
+		switch {
+		case call.broken:
 			verdicts[call.ID] = sgUnavailable("truncated")
-		} else {
+		case call.oversized:
+			// Never judge a clipped prefix (a huge input could hide anything
+			// past the visible slice) and never blow the judge context with
+			// the whole thing: the call is unavailable, the agent decides.
+			verdicts[call.ID] = sgUnavailable("input_too_long")
+		default:
 			judged = append(judged, call)
 		}
 	}

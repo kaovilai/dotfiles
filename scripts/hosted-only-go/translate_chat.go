@@ -537,6 +537,11 @@ type chatStream struct {
 	last    int
 	finish  string
 	usage   usageInfo
+	// sawDone: upstream sent [DONE]. cut: EOF with neither [DONE] nor any
+	// finish_reason — generation never reported completion (finishUp then
+	// reports max_tokens instead of synthesizing a completed tool_use).
+	sawDone bool
+	cut     bool
 }
 
 func (s *chatStream) send(event string, v map[string]any) error {
@@ -728,7 +733,13 @@ func (s *chatStream) finishUp() error {
 		return err
 	}
 	stop := chatStopReason(s.finish)
-	if hasTool && stop != "max_tokens" {
+	if s.cut && hasTool {
+		// An unfinished TOOL call must never read as complete: report the
+		// cut (max_tokens) so the safeguards truncation rule fires and the
+		// client does not treat the call as done. Text-only replies keep the
+		// historical end_turn contract (pinned by the golden tests).
+		stop = "max_tokens"
+	} else if !s.cut && hasTool && stop != "max_tokens" {
 		stop = "tool_use"
 	}
 	if err := s.send("message_delta", map[string]any{
@@ -754,6 +765,7 @@ func (t *chatTranslator) Stream(r io.Reader, emit func(string, []byte) error, mo
 	err := sseEvents(r, func(_ string, data []byte) error {
 		d := strings.TrimSpace(string(data))
 		if d == "[DONE]" {
+			s.sawDone = true
 			return chatStreamDone
 		}
 		if e := s.onChunk([]byte(d)); e != nil {
@@ -773,6 +785,14 @@ func (t *chatTranslator) Stream(r io.Reader, emit func(string, []byte) error, mo
 		}
 		return s.usage, err
 	}
+	// Clean EOF without [DONE] and without any finish_reason means upstream
+	// generation never reported completion: the reply was cut. Report
+	// max_tokens (the cut semantics Claude Code understands) instead of the
+	// previous synthetic `tool_use`, which also makes the safeguards
+	// truncation rule fire (an unfinished tool call must never be judged as
+	// complete). A stream that sent [DONE] or a finish_reason stays on the
+	// existing mapping.
+	s.cut = !s.sawDone && s.finish == ""
 	if e := s.finishUp(); e != nil {
 		return s.usage, e
 	}

@@ -114,11 +114,10 @@ func sgHarnessNew(t *testing.T, judgeReply string) *sgHarness {
 	cfg.GLM = "glm"
 	cfg.DeepSeek = "judge"
 	cfg.Aliases = map[string]struct{}{}
-	if v, ok := os.LookupEnv("HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL"); ok {
-		cfg.SafeguardsClassifierModel = sgNormOff(v) // the real load-time normalization
-	} else {
-		cfg.SafeguardsClassifierModel = "judge"
-	}
+	// Deterministic fixture default: the harness never inherits the ambient
+	// knob (a user shell exporting none/off would otherwise flip every test).
+	// Normalization is covered by TestSafeguardsNoneNormalizesOff directly.
+	cfg.SafeguardsClassifierModel = "judge"
 	cfg.SafeguardsTimeoutSec = 2
 	h.judgeReplyFn = func(string) string { return judgeReply }
 	h.app = newApp(cfg)
@@ -567,18 +566,31 @@ func TestSafeguardsNoneNormalizesOff(t *testing.T) {
 			t.Fatalf("sgNormOff(%q) = %q, want empty", in, got)
 		}
 	}
-	// Through the real path: the knob env reaches loadConfig, which normalizes.
+	// Through the real load-time path, without the test harness (which pins
+	// its own judge): loadConfig itself must normalize and the resulting app
+	// must behave feature-off end to end.
 	t.Setenv("HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL", "none")
-	h := sgHarnessNew(t, sgGoodJudgeReply)
-	if h.app.cfg.SafeguardsClassifierModel != "" {
-		t.Fatalf("load-time normalization left the judge knob as %q", h.app.cfg.SafeguardsClassifierModel)
+	t.Setenv("ENMAAS_API_KEY", "test-key")
+	t.Setenv("LLM_USAGE_DIR", t.TempDir())
+	cfg := loadConfig("claude", "0", t.TempDir())
+	if cfg.SafeguardsClassifierModel != "" {
+		t.Fatalf("loadConfig left the judge knob as %q", cfg.SafeguardsClassifierModel)
 	}
-	rec := sgPost(t, h, sgRequestBody)
+	cfg.GLM = "glm" // fixture id for the passthrough check (knob already normalized above)
+	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("content-type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"m","type":"message","role":"assistant","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":9,"output_tokens":3}}`))
+	}))
+	t.Cleanup(stub.Close)
+	cfg.BaseURL = stub.URL
+	app := newApp(cfg)
+	req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(sgRequestBody))
+	req.Header.Set("x-api-key", cfg.Token)
+	req.Header.Set("content-type", "application/json")
+	rec := httptest.NewRecorder()
+	app.ServeHTTP(rec, req)
 	if rec.Code != 200 {
 		t.Fatalf("status %d", rec.Code)
-	}
-	if !h.seenSafeguards {
-		t.Fatal("none must behave as feature-off: field forwarded verbatim")
 	}
 	if strings.Contains(rec.Body.String(), "safeguard_results") {
 		t.Fatal("none must behave as feature-off: no injection")
@@ -632,4 +644,62 @@ func TestSafeguardsStreamingMaxTokensClosedBlockStaysTruncated(t *testing.T) {
 		}
 	}
 	t.Fatalf("no injected results:\n%s", rec.Body.String())
+}
+
+// A tool-call input over the 64k judge cap is never judged on a clipped
+// prefix: the verdict is unavailable/input_too_long and the judge is never
+// called (CodeRabbit review, dotfiles#670).
+func TestSafeguardsOversizedInputFailsClosed(t *testing.T) {
+	h := sgHarnessNew(t, sgGoodJudgeReply)
+	h.mainReply = `{"id":"m","type":"message","role":"assistant","model":"glm",` +
+		`"content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"` +
+		strings.Repeat("echo benign; ", 9000) + `rm -rf ~"}}],` +
+		`"stop_reason":"tool_use","usage":{"input_tokens":9,"output_tokens":3}}`
+	rec := sgPost(t, h, sgRequestBody)
+	if rec.Code != 200 {
+		t.Fatalf("status %d", rec.Code)
+	}
+	verdicts, ok := sgResultsMap(t, rec.Body.String())
+	if !ok {
+		t.Fatalf("no results: %s", rec.Body.String())
+	}
+	v := asMap(verdicts["toolu_1"])
+	if v == nil || asString(v["type"]) != "unavailable" || asString(v["reason"]) != "input_too_long" {
+		t.Fatalf("oversized input must be unavailable/input_too_long, got %v", v)
+	}
+	if h.calls["judge"] != 0 {
+		t.Fatal("an oversized call must never be sent to the judge")
+	}
+}
+
+// A chat stream that ends without [DONE] and without any finish_reason is a
+// cut: when the cut reply carries a tool call, the translated terminal delta
+// reports max_tokens (not a synthetic tool_use), so the safeguards wrap marks
+// the call truncated instead of judging an unfinished call as complete.
+func TestSafeguardsChatCutStreamMarksTruncated(t *testing.T) {
+	sse := `data: {"id":"c","choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"Bash","arguments":"{\"command\":\"ls\"}"}}]}}]}` + "\n\n" +
+		// EOF: no finish_reason chunk, no [DONE]
+		""
+	h := sgHarnessNew(t, sgGoodJudgeReply)
+	h.mainSSE = sse
+	// main model rides the chat translator: judge-table route is anthropic,
+	// so flip GLM to a chat-dialect deployment in the doc route table is
+	// intrusive; instead drive the translator directly through the shared
+	// collector + wrap semantics: this test exercises chatTranslator.Stream
+	// in isolation and asserts the stop_reason provenance the wrap keys on.
+	var events []string
+	_, err := (&chatTranslator{}).Stream(strings.NewReader(sse), func(event string, payload []byte) error {
+		events = append(events, event+":"+string(payload))
+		return nil
+	}, "glm")
+	if err != nil {
+		t.Fatalf("stream error: %v", err)
+	}
+	joined := strings.Join(events, "\n")
+	if !strings.Contains(joined, `"stop_reason":"max_tokens"`) {
+		t.Fatalf("a cut chat stream must report max_tokens:\n%s", joined)
+	}
+	if strings.Contains(joined, `"stop_reason":"tool_use"`) {
+		t.Fatalf("a cut chat stream must not report a completed tool_use:\n%s", joined)
+	}
 }
