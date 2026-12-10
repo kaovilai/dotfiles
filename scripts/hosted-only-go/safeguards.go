@@ -425,7 +425,18 @@ func sgTranscript(data map[string]any, budget int) string {
 					emit(role, "tool_use "+asString(b["name"]),
 						truncate(string(marshal(b["input"])), sgEntryCharLimit))
 				case "tool_result":
-					emit(role, "tool_result", truncate(sgToolResultText(b), sgToolResultCharLimit))
+					// GHAS review (dotfiles#670): tool OUTPUT is externally
+					// authored (command results, fetched pages, file dumps) —
+					// the primary injection channel into any judge. Claude
+					// Code's own classifier reads messages and the commands
+					// run, NOT their output; the judge prompt does the same:
+					// chronology is preserved (which block answered which
+					// call, and how big) without a single attacker-written
+					// byte reaching the classifier. The judged INPUTS (the
+					// pending tool calls themselves) still ride whole.
+					emit(role, "tool_result",
+						fmt.Sprintf("[output omitted from the judge prompt: untrusted, %d chars, answers %s]",
+							len(sgToolResultText(b)), asString(b["tool_use_id"])))
 				case "image":
 					emit(role, "image", "[image omitted]")
 				case "thinking":
