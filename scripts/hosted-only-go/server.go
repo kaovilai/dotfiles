@@ -955,12 +955,12 @@ pump:
 		if n > 0 {
 			pending = append(pending, buf[:n]...)
 			for {
-				idx := bytes.Index(pending, []byte("\n\n"))
-				if idx < 0 {
+				end := sgFrameEnd(pending)
+				if end < 0 {
 					break
 				}
-				frame := append([]byte(nil), pending[:idx+2]...)
-				pending = append(pending[:0], pending[idx+2:]...)
+				frame := append([]byte(nil), pending[:end]...)
+				pending = append(pending[:0], pending[end:]...)
 				parser.feed(frame)
 				obj := frameDataObject(frame)
 				state.observe(obj)
@@ -991,11 +991,17 @@ pump:
 		}
 	}
 	if writeErr == nil && holding && len(tail) > 0 {
-		results := a.sgJudgeAndMap(r.Context(), data, sgctx, state.collected())
+		obj := frameDataObject(tail[0])
+		state.markMaxTokens(asString(asMap(obj["delta"])["stop_reason"]))
 		patched := tail[0]
-		if results != nil {
-			patched = sgPatchMessageDeltaFrame(tail[0], results)
+		if readErr == nil {
+			if results := a.sgJudgeAndMap(r.Context(), data, sgctx, state.collected()); results != nil {
+				patched = sgPatchMessageDeltaFrame(tail[0], results)
+			}
 		}
+		// An upstream read error mid-hold means the stream is already
+		// broken: flush the held tail verbatim (no invented verdicts) and
+		// let the error path below emit its retryable SSE error event.
 		if !write(patched) {
 			goto done
 		}
@@ -1004,9 +1010,12 @@ pump:
 				goto done
 			}
 		}
-	} else if writeErr == nil && len(pending) > 0 {
-		// Stream ended mid-frame with no terminal message_delta observed:
-		// flush the remainder verbatim (nothing to patch).
+	}
+	if writeErr == nil && len(pending) > 0 {
+		// Whatever remained un-terminated (a final frame that never saw its
+		// blank line, or bytes beyond the held terminal delta): flushing it
+		// verbatim keeps the byte stream honest — dropping it would make
+		// Claude Code treat the response as a dropped connection.
 		write(pending)
 	}
 done:

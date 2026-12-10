@@ -117,6 +117,11 @@ _claude_endpoint_guard() {
 
 _claude_invoke() {
     _claude_endpoint_guard
+    # Consume the per-provider marker here: it is a one-invocation handshake
+    # with the guard, never ambient env. Left exported it would leak into the
+    # claude child and make an inner launch of another provider (claude-enmaas,
+    # claude-copilot, claude-vertex) skip the guard's forced 0.
+    unset CLAUDE_PROVIDER_AUTO_MODE_SERVER
     # CLAUDE_PROVIDER_DISPATCHED tells the claude-dispatch PATH shim
     # (scripts/claude-dispatch.zsh) this invocation was already prepared by a
     # claude-<backend> wrapper, so it execs the native binary instead of

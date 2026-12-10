@@ -64,6 +64,20 @@ source "${${(%):-%x}:A:h:h:h:h:h}/scripts/hosted-only-proxy.zsh"
 # _claude_hosted_launch [Claude arguments]
 _claude_hosted_launch() (
     emulate -L zsh
+    # The safeguards judge knob must be exported BEFORE the proxy ensure: the
+    # daemon takes its environment — and the knob digest, which restarts an
+    # idle proxy on change — at ensure time, so a value resolved later in the
+    # launch body would never reach it. The judge travels as the BARE
+    # route-table id: "[1m]" is a client-only suffix the proxy never sees.
+    _hosted_only_proxy_vars claude
+    local safeguards="${HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL:-$_hop_deepseek}"
+    case "$safeguards" in
+        (none) safeguards="" ;;
+        (glm) safeguards="$_hop_glm" ;;
+        (deepseek) safeguards="$_hop_deepseek" ;;
+        (*\[1m\]) safeguards="${safeguards%\[1m\]}" ;;
+    esac
+    export HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL="$safeguards"
     _hosted_only_proxy_ensure claude || {
         _hosted_only_proxy_has_state && print -ru2 -- "claude-hosted-only: to restart it: claude-hosted-only-kill"
         return 1
@@ -82,13 +96,13 @@ _claude_hosted_launch() (
     # the proxy's pair picker (classifier calls are image-free and can run on
     # either). Knobs override.
     classifier="$(_claude_hosted_ref "${HOSTED_ONLY_CLASSIFIER_MODEL:-$ds}" "$glm" "$ds")"
-    # Safeguards judge for server-side auto-mode review (dotfiles#669): default
-    # the fallback slot — a cross-vendor judge decorrelates GLM's own failure
-    # modes, and the classification input is trimmed text either way. "none"
-    # opts out: no strip, no injection, guard keeps pinning the client side.
+    # Safeguards judge for server-side auto-mode review (kaovilai/dotfiles
+    # issue 669): resolved above, before the proxy ensure, so the daemon sees
+    # it. Default the fallback slot — a cross-vendor judge decorrelates GLM's
+    # own failure modes, and the classification input is trimmed text either
+    # way. "none" opts out: no strip, no injection, guard keeps pinning the
+    # client side.
     local safeguards="${HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL-}"
-    [[ "$safeguards" == none ]] && safeguards=""
-    [[ -n "$safeguards" ]] && safeguards="$(_claude_hosted_ref "$safeguards" "$glm" "$ds")"
     small="$(_claude_hosted_ref "${HOSTED_ONLY_SMALL_FAST_MODEL:-$ds}" "$glm" "$ds")"
     # Subagents do the coding: the primary slot (GLM 5.3 tops Artificial
     # Analysis' Coding Agent Index, 48.9 vs DeepSeek's 46.3).
@@ -118,11 +132,13 @@ _claude_hosted_launch() (
     # nudge hook route lookups there via T3_WEB_SEARCH_MCP; the paid delegate
     # stays as the fallback. Empty URL disables.
     local search_mcp_url="${HOSTED_ONLY_SEARCH_MCP_URL-https://mcp.parallel.ai/mcp}"
-    settings=$(jq -c --arg glm "$glm" --arg ds "$ds" --arg small "$small" --arg sub "$subagent" --arg retries "$max_retries" --arg maxout "$max_output" --arg mcpurl "$search_mcp_url" '. + {
+    local auto_mode_server="0"
+    [[ -n "$safeguards" ]] && auto_mode_server="1"
+    settings=$(jq -c --arg glm "$glm" --arg ds "$ds" --arg small "$small" --arg sub "$subagent" --arg retries "$max_retries" --arg maxout "$max_output" --arg mcpurl "$search_mcp_url" --arg ams "$auto_mode_server" '. + {
         apiKeyHelper: "",
         mcpServers: (if $mcpurl == "" then {} else {parallel: {type: "http", url: $mcpurl}} end),
         env: {ANTHROPIC_CUSTOM_HEADERS: "", CLAUDE_CODE_USE_VERTEX: "0", CLAUDE_CODE_USE_BEDROCK: "0",
-          CLAUDE_CODE_USE_FOUNDRY: "0", CLAUDE_CODE_AUTO_MODE_SERVER: "$([[ -n "$safeguards" ]] && print 1 || print 0)",
+          CLAUDE_CODE_USE_FOUNDRY: "0", CLAUDE_CODE_AUTO_MODE_SERVER: $ams,
           CLAUDE_CODE_MAX_RETRIES: $retries, CLAUDE_CODE_RETRY_WATCHDOG: "1",
           CLAUDE_CODE_MAX_OUTPUT_TOKENS: $maxout,
           ANTHROPIC_SMALL_FAST_MODEL: $small, CLAUDE_CODE_SUBAGENT_MODEL: $sub,
@@ -135,10 +151,9 @@ _claude_hosted_launch() (
     unset ENMAAS_API_KEY OPENAI_API_KEY ANTHROPIC_FOUNDRY_API_KEY \
         ANTHROPIC_FOUNDRY_RESOURCE ANTHROPIC_FOUNDRY_BASE_URL CLAUDE_CODE_API_KEY_HELPER
     if [[ -n "$safeguards" ]]; then
-        export HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL="$safeguards"
         export CLAUDE_PROVIDER_AUTO_MODE_SERVER=1
     else
-        unset HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL CLAUDE_PROVIDER_AUTO_MODE_SERVER
+        unset CLAUDE_PROVIDER_AUTO_MODE_SERVER
     fi
     export ANTHROPIC_BASE_URL="$_hop_base" ANTHROPIC_API_KEY='' ANTHROPIC_AUTH_TOKEN="$_hop_token" \
         ANTHROPIC_MODEL="$glm1m" ANTHROPIC_DEFAULT_OPUS_MODEL="$glm1m" \

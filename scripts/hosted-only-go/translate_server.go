@@ -36,7 +36,9 @@ func (a *app) streamTranslated(w http.ResponseWriter, resp *http.Response, tr tr
 				sgState.observe(obj)
 			}
 			if event == "message_delta" {
-				payload = sgPatchMessageDeltaPayload(payload, a.sgJudgeAndMap(parent, data, sgctx, sgState.collected()))
+				if results := a.sgJudgeAndMap(parent, data, sgctx, sgState.collected()); results != nil {
+					payload = sgPatchMessageDeltaPayload(payload, results)
+				}
 			}
 		}
 		if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, payload); err != nil {

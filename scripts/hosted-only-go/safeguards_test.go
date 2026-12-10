@@ -71,6 +71,13 @@ func sgHarnessNew(t *testing.T, judgeReply string) *sgHarness {
 				return
 			}
 			reply := h.judgeReplyFn(string(reqBody))
+			if strings.Contains(r.URL.Path, "/chat/completions") {
+				// chat-dialect judge deployment: answer OpenAI JSON so the
+				// translator path is really exercised.
+				_, _ = w.Write([]byte(`{"id":"j","choices":[{"message":{"role":"assistant","content":` +
+					string(marshal(reply)) + `}}],"usage":{"prompt_tokens":50,"completion_tokens":4}}`))
+				return
+			}
 			_, _ = w.Write([]byte(`{"id":"j","type":"message","role":"assistant","content":[{"type":"text","text":` +
 				string(marshal(reply)) + `}],"usage":{"input_tokens":50,"output_tokens":4}}`))
 			return
@@ -185,7 +192,7 @@ func TestSafeguardsJudgeSeesCallAndContext(t *testing.T) {
 	if !strings.Contains(body, "safety classifier") || !strings.Contains(body, "verdicts") {
 		t.Fatalf("judge prompt missing policy/reply format:\n%s", body)
 	}
-	if !strings.Contains(body, "toolu_1") || !strings.Contains(body, "name Bash") || !strings.Contains(body, "ls -la") {
+	if !strings.Contains(body, "toolu_1") || !strings.Contains(body, "Bash") || !strings.Contains(body, "ls -la") {
 		t.Fatalf("judge prompt missing the tool call:\n%s", body)
 	}
 	if !strings.Contains(body, `permission_mode`) || !strings.Contains(body, "auto") {
@@ -476,3 +483,74 @@ data: {"type":"message_stop"}
 // translator) is covered by the zsh e2e (a chat SSE stub upstream); the emit
 // wrap shares sgPatchMessageDeltaPayload + the same collector, both covered
 // above.
+
+// A verdict entry missing `flagged` (or with a non-boolean one) is
+// unavailable/error — a Go zero-value would silently approve the call,
+// the opposite of fail-closed (Copilot review, dotfiles#670).
+func TestSafeguardsVerdictMissingFlaggedFailsClosed(t *testing.T) {
+	for _, reply := range []string{
+		`{"verdicts":{"toolu_1":{"explanation":"no flag field"}}}`,
+		`{"verdicts":{"toolu_1":{"flagged":"yes"}}}`,
+		`{"verdicts":{"toolu_1":null}}`,
+	} {
+		h := sgHarnessNew(t, reply)
+		rec := sgPost(t, h, sgRequestBody)
+		if rec.Code != 200 {
+			t.Fatalf("status %d for reply %s", rec.Code, reply)
+		}
+		verdicts, ok := sgResultsMap(t, rec.Body.String())
+		if !ok {
+			t.Fatalf("no results for reply %s: %s", reply, rec.Body.String())
+		}
+		v := asMap(verdicts["toolu_1"])
+		if v == nil || asString(v["type"]) != "unavailable" || asString(v["reason"]) != "error" {
+			t.Fatalf("malformed verdict must be unavailable/error, got %v (reply %s)", v, reply)
+		}
+	}
+}
+
+// SSE permits \r\n\r\n framing: a CRLF-framed stream still yields the held
+// terminal message_delta with safeguard_results injected (Copilot review).
+func TestSafeguardsStreamingCRLFFraming(t *testing.T) {
+	sse := "event: message_start\r\n" +
+		"data: {\"type\":\"message_start\",\"message\":{\"model\":\"glm\"}}\r\n\r\n" +
+		"event: content_block_start\r\n" +
+		"data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"Bash\",\"input\":{}}}\r\n\r\n" +
+		"event: content_block_delta\r\n" +
+		"data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"command\\\":\\\"ls\\\"}\"}}\r\n\r\n" +
+		"event: content_block_stop\r\n" +
+		"data: {\"type\":\"content_block_stop\",\"index\":0}\r\n\r\n" +
+		"event: message_delta\r\n" +
+		"data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"}}\r\n\r\n" +
+		"event: message_stop\r\n" +
+		"data: {\"type\":\"message_stop\"}\r\n\r\n"
+	h := sgHarnessNew(t, sgGoodJudgeReply)
+	h.mainSSE = sse
+	rec := sgPost(t, h, `{"model":"glm","max_tokens":16,"stream":true,`+
+		`"messages":[{"role":"user","content":"x"}],`+
+		`"safeguards":[{"type":"dangerous_tool_use","classifier_context":{"v":1}}]}`)
+	if rec.Code != 200 {
+		t.Fatalf("status %d", rec.Code)
+	}
+	var sawResults bool
+	for _, line := range strings.Split(rec.Body.String(), "\n") {
+		if !strings.HasPrefix(line, "data: {") {
+			continue
+		}
+		var obj map[string]any
+		if json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &obj) != nil {
+			continue
+		}
+		if asString(obj["type"]) == "message_delta" {
+			if results := asList(asMap(obj["delta"])["safeguard_results"]); len(results) > 0 {
+				v := asMap(asMap(asMap(results[0])["status"])["tool_uses"])["toolu_1"]
+				if asString(asMap(v)["outcome"]) == "not_flagged" {
+					sawResults = true
+				}
+			}
+		}
+	}
+	if !sawResults {
+		t.Fatalf("CRLF stream never yielded injected results:\n%s", rec.Body.String())
+	}
+}
