@@ -517,15 +517,19 @@ CC 2.1.337, headless exit 1). The proxy answers the protocol:
   on the agent's turn; a truncated streamed tool call is never sent to
   the judge; an unservable judge id behaves as feature-off (no
   injection).
-- The `safeguards` field is stripped from the forwarded body; the web-search
-  shim loop cannot host the injection, so shim turns keep today's
-  behavior (knob unaffected).
+- The `safeguards` field is stripped from the forwarded body (every
+  forwarded body, shim turns included — the shim cannot host the
+  injection, and the raw field is never sent to an upstream that has
+  not proven tolerance for it).
 - Client flip: `_claude_endpoint_guard` honors
-  `CLAUDE_PROVIDER_AUTO_MODE_SERVER=1`; the hosted-only launcher exports
-  it (and the knob) when the judge is set, and its `--settings` pin sets
-  `CLAUDE_CODE_AUTO_MODE_SERVER` accordingly. Rollback: set
-  `HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL=none`. Acceptance: a
-  tool-call turn against the flavor, then `/status` shows
+  `CLAUDE_PROVIDER_AUTO_MODE_SERVER` only when its value **equals the
+  session's own `ANTHROPIC_BASE_URL`** (endpoint-scoped handshake: the
+  launcher exports the marker set to its own base URL, so an ambient or
+  leaked value never un-guards another flavor); the hosted-only
+  launcher exports it (and the knob) when the judge is set, and its
+  `--settings` pin sets `CLAUDE_CODE_AUTO_MODE_SERVER` accordingly.
+  Rollback: `HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL=none` (or `off`).
+  Acceptance: a tool-call turn against the flavor, then `/status` shows
   **Auto mode server: Enabled**; the usage log carries `role:
   safeguards` rows.
 - Usage log: the judge sub-call is its own event (role `safeguards`,
