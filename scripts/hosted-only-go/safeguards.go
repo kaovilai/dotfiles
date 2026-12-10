@@ -62,6 +62,14 @@ func sgNormOff(v string) string {
 // return means: not present, empty, or malformed — leave everything alone.
 func extractSafeguards(data map[string]any) map[string]any {
 	list, ok := data["safeguards"].([]any)
+	// The field is deleted whenever it is PRESENT and the feature is on,
+	// whatever its shape: the raw body (including classifier_context) never
+	// forwards verbatim to an upstream whose tolerance is unverified — an
+	// empty list, an unknown entry type, or a malformed entry still strips,
+	// and the turn simply answers nothing (GHAS review, dotfiles#670).
+	// Whatever else ships under this beta, forwarding it un-inspected is
+	// the one contract violation.
+	delete(data, "safeguards")
 	if !ok || len(list) == 0 {
 		return nil
 	}
@@ -70,7 +78,6 @@ func extractSafeguards(data map[string]any) map[string]any {
 		if !ok || asString(entry["type"]) != "dangerous_tool_use" {
 			continue
 		}
-		delete(data, "safeguards")
 		ctx, _ := entry["classifier_context"].(map[string]any)
 		if ctx == nil {
 			ctx = map[string]any{}

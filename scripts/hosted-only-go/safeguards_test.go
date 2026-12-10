@@ -1008,25 +1008,30 @@ func TestSafeguardsHeldOpenUpstreamReleasesAtMessageStop(t *testing.T) {
 		"data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":3}}\n\n" +
 		"event: message_stop\n" +
 		"data: {\"type\":\"message_stop\"}\n\n"
-	var raw net.Conn
+	// Hijacked-conn ownership transfers through a channel: the handler
+	// publishes the conn exactly once (buffered, never blocks), the test
+	// drains it after the proxy responds - no shared-variable race, no
+	// leaked conn (CodeRabbit review). A plain hang inside the handler
+	// would block httptest.Server.Close forever, hence the hijack.
+	connCh := make(chan net.Conn, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("content-type", "text/event-stream")
 		_, _ = w.Write([]byte(frames))
 		if f, ok := w.(http.Flusher); ok {
 			f.Flush()
 		}
-		// Hold the body open: hijack the conn and leak it (closed in the
-		// test body once the proxy responds). A plain hang inside the
-		// handler would block httptest.Server.Close forever.
 		if hj, ok := w.(http.Hijacker); ok {
-			raw, _, _ = hj.Hijack()
-		} else {
-			select {}
+			if c, _, err := hj.Hijack(); err == nil && c != nil {
+				connCh <- c
+			}
 		}
 	}))
 	defer func() {
-		if raw != nil {
-			raw.Close()
+		select {
+		case c := <-connCh:
+			_ = c.Close()
+		case <-time.After(2 * time.Second):
+			// handler never reached the hijack; nothing to close
 		}
 	}()
 	t.Cleanup(srv.Close)
@@ -1089,5 +1094,44 @@ func TestSafeguardsHeldOpenUpstreamReleasesAtMessageStop(t *testing.T) {
 	}
 	if strings.Contains(body, "rate_limit_error") {
 		t.Fatalf("held-open upstream must not hit the error path:\n%s", body)
+	}
+}
+
+// A safeguards list with NO dangerous_tool_use entry (empty list, unknown
+// type, malformed entry) still strips the field when the feature is on:
+// the raw body never forwards verbatim to an unverified upstream
+// (GHAS review, dotfiles#670).
+func TestSafeguardsEmptyOrUnknownEntryStillStrips(t *testing.T) {
+	for name, field := range map[string]string{
+		"empty list":   `"safeguards":[]`,
+		"unknown type": `"safeguards":[{"type":"future_check","classifier_context":{"v":9}}]`,
+		"malformed":    `"safeguards":[42]`,
+	} {
+		h := sgHarnessNew(t, sgGoodJudgeReply)
+		body := strings.Replace(sgRequestBody,
+			`"safeguards":[{"type":"dangerous_tool_use","classifier_context":{"v":1,"permission_mode":"auto","live_cwd":"/tmp","trusted_directories":["/tmp"]}}]`,
+			field, 1)
+		if body == sgRequestBody {
+			t.Fatalf("%s: substitution failed", name)
+		}
+		rec := sgPost(t, h, body)
+		if rec.Code != 200 {
+			t.Fatalf("%s: status %d", name, rec.Code)
+		}
+		h.mu.Lock()
+		seen := h.seenSafeguards
+		h.mu.Unlock()
+		if seen {
+			t.Errorf("%s: raw safeguards field forwarded upstream", name)
+		}
+		if strings.Contains(rec.Body.String(), "safeguard_results") {
+			t.Errorf("%s: unknown entry types must not invent verdicts", name)
+		}
+	}
+	// sanity: the plain dangerous entry still yields a judged verdict
+	h := sgHarnessNew(t, sgGoodJudgeReply)
+	rec := sgPost(t, h, sgRequestBody)
+	if _, ok := sgResultsMap(t, rec.Body.String()); !ok {
+		t.Fatal("sanity: dangerous_tool_use lost its injection after the strip refactor")
 	}
 }

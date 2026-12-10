@@ -79,6 +79,39 @@ _claude_hosted_launch() (
         _hosted_only_proxy_has_state && print -ru2 -- "claude-hosted-only: to restart it: claude-hosted-only-kill"
         return 1
     }
+    # Gate the client flip on what the RUNNING proxy actually serves — not on
+    # what this shell resolved (CodeRabbit review). Two divergences:
+    #   1) a busy proxy reused across a knob/code change (or kept after a key
+    #      rejection) records an OLD fingerprint while ensure still exits 0;
+    #   2) a judge id the route table cannot serve makes the daemon feature-off
+    #      by design. Either way this session would ask a proxy that never
+    #      answers; both fall back to the client-side pin for THIS launch,
+    #      the documented degrade while the built-in classifier still exists.
+    if [[ -n "${HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL-}" ]]; then
+        local fp_line rec_fp rec_token
+        if fp_line=$(_hosted_only_proxy_fp "$(_hosted_only_proxy_config)") \
+            && _hosted_only_proxy_fp_load "$fp_line"; then
+            read -r rec_fp rec_token < "$_hop_runtime/fingerprint" 2>/dev/null
+            if [[ -z "$rec_fp" || "$rec_fp" != "$_hop_fp" ]]; then
+                print -ru2 -- "claude-hosted-only: the running proxy predates the current safeguards config (busy or kept); auto-mode stays client-side this launch (claude-hosted-only-restart applies it once sessions finish)."
+                export HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL=""
+            else
+                # Fresh daemon with an unservable judge id: the route table
+                # serves only the pair and the alias ids — anything else
+                # parses in the config but sgServable treats it as feature-off
+                # forever, with the client armed to ask in vain. Same class
+                # as the degenerate-pair warning.
+                local judge="$HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL" ok=0 served
+                for served in "$_hop_glm" "$_hop_deepseek" ${(s:,:)${_hop_aliases:-}}; do
+                    [[ "$judge" == "$served" ]] && ok=1 && break
+                done
+                if (( ! ok )); then
+                    print -ru2 -- "claude-hosted-only: HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL=$judge is not a served model (primary, fallback or alias); safeguards review stays client-side until the id is a route entry."
+                    export HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL=""
+                fi
+            fi
+        fi
+    fi
     local glm="$_hop_glm" ds="$_hop_deepseek"
     # "[1m]" opts the unknown hosted ids into a 1M window (EnMaaS: 1,000,000-token
     # context) and silences Claude Code's "isn't recognized · context assumed to
@@ -94,11 +127,12 @@ _claude_hosted_launch() (
     # either). Knobs override.
     classifier="$(_claude_hosted_ref "${HOSTED_ONLY_CLASSIFIER_MODEL:-$ds}" "$glm" "$ds")"
     # Safeguards judge for server-side auto-mode review (kaovilai/dotfiles
-    # issue 669): resolved above, before the proxy ensure, so the daemon sees
-    # it. Default the fallback slot — a cross-vendor judge decorrelates GLM's
-    # own failure modes, and the classification input is trimmed text either
-    # way. "none" opts out: no strip, no injection, guard keeps pinning the
-    # client side.
+    # issue 669): resolved before the proxy ensure so the daemon sees it, and
+    # RE-derived here AFTER the serving-proxy gate: a busy proxy reused across
+    # a config change, or an unservable judge id, zeroed the export above, and
+    # this launch pins client-side (the documented degrade). Default the
+    # fallback slot — a cross-vendor judge decorrelates GLM's own failure
+    # modes. "none"/"off" opts out the same way.
     local safeguards="${HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL-}"
     small="$(_claude_hosted_ref "${HOSTED_ONLY_SMALL_FAST_MODEL:-$ds}" "$glm" "$ds")"
     # Subagents do the coding: the primary slot (GLM 5.3 tops Artificial
