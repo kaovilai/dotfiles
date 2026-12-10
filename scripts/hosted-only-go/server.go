@@ -191,16 +191,21 @@ func (a *app) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// pilot; the body field is not). On a degraded-to-strip plan the turn
 	// returns to the normal path and sgctx answers as usual.
 	var sgctx map[string]any
+	var sgStripped bool
 	if a.cfg.SafeguardsClassifierModel != "" && isAnthropicPath(r.URL.Path) {
-		sgctx = extractSafeguards(data)
+		sgctx, sgStripped = extractSafeguards(data)
 	}
 
 	fallback, reqErr, changed := rewriteRequestMode(a.cfg, r.URL.Path, data, plan)
 	if plan != nil {
 		changed = true // the rewrite (or passthrough) always differs from verbatim
 	}
-	if sgctx != nil {
-		changed = true // the strip above removed the safeguards field
+	if sgStripped {
+		changed = true // the strip above removed the safeguards field, whatever its shape:
+		// extractSafeguards also returns present=true for degenerate fields
+		// (empty list, unknown type, malformed entry) with a nil ctx — the raw
+		// field must not forward verbatim just because nothing else rewrote
+		// the body (hosted-only-review + CodeRabbit, dotfiles#670).
 	}
 	if reqErr != nil {
 		a.writeRequestError(w, r.URL.Path, reqErr)

@@ -1145,6 +1145,29 @@ func TestSafeguardsEmptyOrUnknownEntryStillStrips(t *testing.T) {
 	if _, ok := sgResultsMap(t, rec.Body.String()); !ok {
 		t.Fatal("sanity: dangerous_tool_use lost its injection after the strip refactor")
 	}
+	// The strip must not DEPEND on a second rewrite firing: a request that
+	// already carries `thinking` (no thinking injection) plus a degenerate
+	// safeguards field still strips. The old gate set `changed` only when
+	// sgctx != nil, so this exact shape forwarded the raw field verbatim
+	// (hosted-only-review + CodeRabbit, dotfiles#670).
+	h = sgHarnessNew(t, sgGoodJudgeReply)
+	body := strings.Replace(sgRequestBody,
+		`"safeguards":[{"type":"dangerous_tool_use","classifier_context":{"v":1,"permission_mode":"auto","live_cwd":"/tmp","trusted_directories":["/tmp"]}}]`,
+		`"safeguards":[]`, 1)
+	body = strings.Replace(body, `"max_tokens":16`, `"max_tokens":16,"thinking":{"type":"enabled","budget_tokens":1024}`, 1)
+	rec = sgPost(t, h, body)
+	if rec.Code != 200 {
+		t.Fatalf("thinking-present degenerate strip: status %d", rec.Code)
+	}
+	h.mu.Lock()
+	seen := h.seenSafeguards
+	h.mu.Unlock()
+	if seen {
+		t.Error("degenerate safeguards field forwarded verbatim when no other rewrite fired")
+	}
+	if strings.Contains(rec.Body.String(), "safeguard_results") {
+		t.Errorf("degenerate entry must not invent verdicts")
+	}
 }
 
 // A text-only reply with an UNSERVABLE judge stays feature-off: the zero-call

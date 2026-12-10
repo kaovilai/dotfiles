@@ -58,10 +58,12 @@ func sgNormOff(v string) string {
 }
 
 // extractSafeguards removes the `safeguards` field from a Messages request
-// and returns the first dangerous_tool_use entry's classifier_context. A nil
-// return means: not present, empty, or malformed — leave everything alone.
-func extractSafeguards(data map[string]any) map[string]any {
-	list, ok := data["safeguards"].([]any)
+// and returns the first dangerous_tool_use entry's classifier_context plus
+// whether the field was PRESENT at all. A nil ctx with present=true means
+// empty, unknown-shape, or malformed: the field still strips (the caller
+// marks the body changed), but the turn answers nothing.
+func extractSafeguards(data map[string]any) (map[string]any, bool) {
+	sgs, present := data["safeguards"]
 	// The field is deleted whenever it is PRESENT and the feature is on,
 	// whatever its shape: the raw body (including classifier_context) never
 	// forwards verbatim to an upstream whose tolerance is unverified — an
@@ -70,8 +72,9 @@ func extractSafeguards(data map[string]any) map[string]any {
 	// Whatever else ships under this beta, forwarding it un-inspected is
 	// the one contract violation.
 	delete(data, "safeguards")
+	list, ok := sgs.([]any)
 	if !ok || len(list) == 0 {
-		return nil
+		return nil, present
 	}
 	for _, item := range list {
 		entry, ok := item.(map[string]any)
@@ -82,9 +85,9 @@ func extractSafeguards(data map[string]any) map[string]any {
 		if ctx == nil {
 			ctx = map[string]any{}
 		}
-		return ctx
+		return ctx, true
 	}
-	return nil
+	return nil, present
 }
 
 // sgCall is one tool_use block awaiting a verdict.
