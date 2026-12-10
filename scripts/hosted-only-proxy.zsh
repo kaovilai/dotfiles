@@ -361,12 +361,21 @@ _hosted_only_go_bin() {
 # stripped BEFORE the slot mapping (glm[1m] must land on the glm slot, not
 # the bare short name). Prints the resolved id.
 _hosted_only_safeguards_judge() {
-    # Slot-independent fallbacks: this runs in contexts where _hosted_only_proxy_vars
-    # has not run (the EnMaaS controller's _claude_enmaas_hook_env, the knob-parity
-    # test, the bare shared-env users), so the slots fall back to their knob
-    # chains — the same defaults _hosted_only_proxy_vars itself resolves.
-    local glm="${_hop_glm:-${HOSTED_ONLY_GLM_MODEL:-${GLM_HYBRID_MODEL:-rits/zai-org/glm-5-3}}}"
-    local ds="${_hop_deepseek:-${HOSTED_ONLY_DEEPSEEK_MODEL:-${GLM_HYBRID_DEEPSEEK_MODEL:-rits/deepseek-ai/DeepSeek-V4.1-Flash-1017}}}"
+    # Slot-independent fallbacks, KNOB-FIRST (CodeRabbit follow-up,
+    # https://github.com/kaovilai/dotfiles/pull/670#discussion_r4874453543):
+    # this runs in contexts where _hosted_only_proxy_vars has not run (the
+    # EnMaaS controller's _claude_enmaas_hook_env, the knob-parity test, the
+    # bare shared-env users), and a launch SUBSHELL of an interactive shell
+    # inherits any _hop_* globals an earlier stop left behind
+    # (claude-hosted-only-kill runs _hosted_only_proxy_stop in the
+    # INTERACTIVE shell). Slot-first would let a stale pre-knob-change
+    # _hop_deepseek shadow the current knob: routes built from the fresh
+    # knob would not serve the stale judge id — silent feature-off. The
+    # knob chain is always at least as fresh as a _hop_* global (proxy_vars
+    # resolves those same knobs), so knob-first is identical where
+    # proxy_vars ran and fresher where it did not.
+    local glm="${HOSTED_ONLY_GLM_MODEL:-${GLM_HYBRID_MODEL:-${_hop_glm:-rits/zai-org/glm-5-3}}}"
+    local ds="${HOSTED_ONLY_DEEPSEEK_MODEL:-${GLM_HYBRID_DEEPSEEK_MODEL:-${_hop_deepseek:-rits/deepseek-ai/DeepSeek-V4.1-Flash-1017}}}"
     local v="${HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL-$ds}"
     # ^ single dash, NOT ":-": the resolver EXPORTS its empty answer for the
     # off values, and ":-" treats exported-empty as unset — re-resolving
