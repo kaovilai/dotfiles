@@ -66,18 +66,11 @@ _claude_hosted_launch() (
     emulate -L zsh
     # The safeguards judge knob must be exported BEFORE the proxy ensure: the
     # daemon takes its environment — and the knob digest, which restarts an
-    # idle proxy on change — at ensure time, so a value resolved later in the
-    # launch body would never reach it. The judge travels as the BARE
-    # route-table id: "[1m]" is a client-only suffix the proxy never sees.
+    # idle proxy on change — at ensure time. Resolution lives in the shared
+    # lib (_hosted_only_safeguards_judge) so the codex flavor exports the
+    # SAME value and the shared :4148 fingerprint stays flavor-independent.
     _hosted_only_proxy_vars claude
-    local safeguards="${HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL:-$_hop_deepseek}"
-    case "$safeguards" in
-        (none|off) safeguards="" ;;  # mirror sgNormOff's full off-value set
-        (glm) safeguards="$_hop_glm" ;;
-        (deepseek) safeguards="$_hop_deepseek" ;;
-        (*\[1m\]) safeguards="${safeguards%\[1m\]}" ;;
-    esac
-    export HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL="$safeguards"
+    local safeguards="$(_hosted_only_safeguards_judge)"
     _hosted_only_proxy_ensure claude || {
         _hosted_only_proxy_has_state && print -ru2 -- "claude-hosted-only: to restart it: claude-hosted-only-kill"
         return 1

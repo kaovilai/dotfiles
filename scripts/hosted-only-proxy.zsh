@@ -342,6 +342,28 @@ _hosted_only_go_bin() {
     print -r -- "$bin"
 }
 
+# _hosted_only_safeguards_judge: resolve the auto-mode safeguards judge for
+# the SHARED proxy daemon. Both flavors (claude and codex) must export the
+# same resolved value before their _hosted_only_proxy_ensure, or the shared
+# :4148 fingerprint diverges between flavors (alternating launches churn the
+# idle proxy, and a codex launch leaves behind a judge-off daemon that a
+# concurrent claude session would ask in vain). Resolution: default the
+# fallback slot; none/off = feature off (mirrors the Go sgNormOff set);
+# short names map to the slot ids; a trailing "[1m]" is a client-only suffix
+# stripped BEFORE the slot mapping (glm[1m] must land on the glm slot, not
+# the bare short name). Prints the resolved id.
+_hosted_only_safeguards_judge() {
+    local v="${HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL:-$_hop_deepseek}"
+    v="${v%\[1m\]}"
+    case "$v" in
+        (none|off) v="" ;;
+        (glm) v="$_hop_glm" ;;
+        (deepseek) v="$_hop_deepseek" ;;
+    esac
+    export HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL="$v"
+    print -r -- "$v"
+}
+
 # _hosted_only_proxy_fp [<config>]: prints one | -separated line
 #   "<fingerprint>|<token-fp>|<dns-host>"
 # for the current flavor (call _hosted_only_proxy_vars first). Same inputs as

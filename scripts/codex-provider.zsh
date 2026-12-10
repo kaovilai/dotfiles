@@ -200,6 +200,11 @@ if [[ "$backend" == enmaas ]]; then
 fi
 
 # hosted-only
+# Safeguards judge: resolve + export BEFORE the ensure so the shared :4148
+# daemon's knob digest matches what the claude flavor exports (same resolver,
+# _hosted_only_safeguards_judge; both flavors must hash the same value or the
+# shared fingerprint diverges and alternating launches churn the proxy).
+_hosted_only_safeguards_judge >/dev/null
 _hosted_only_proxy_ensure codex || {
     _hosted_only_proxy_has_state || exit 1
     print -ru2 -- "codex-provider: to restart it: codex-provider.zsh hosted-only --stop-proxy"
