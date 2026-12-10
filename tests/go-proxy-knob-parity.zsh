@@ -61,6 +61,10 @@ typeset -A hosted_keys
 local kv
 for kv in "${_hop_go_env[@]}"; do hosted_keys[${kv%%=*}]=1; done
 
+# Choke-point export runs earlier (vars); drop the knob so the forward loop
+# attributes its presence to hook_env's OWN export, not the vars one — a
+# controller-side regression would otherwise be masked (GHAS review, 670).
+unset HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL
 _claude_enmaas_hook_env >/dev/null || fail '_claude_enmaas_hook_env'
 typeset -a enmaas_keys_raw
 enmaas_keys_raw=(${(k)parameters[(I)HOSTED_ONLY_*]})

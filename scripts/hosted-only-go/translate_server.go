@@ -12,6 +12,20 @@ import (
 // flushes each event and records the same usage/latency event streamResponse
 // does). Status 200 was already decided by the caller (errors are answered
 // before streaming starts).
+// sgTranslatorCut reports the translator's cut-stream provenance: a clean
+// EOF that never confirmed upstream completion (chat: no [DONE] and no
+// finish_reason; Responses: no response.completed). Either bridge marks the
+// whole observed call set truncated.
+func sgTranslatorCut(tr translator) bool {
+	switch t := tr.(type) {
+	case *chatTranslator:
+		return t.cut
+	case *responsesTranslator:
+		return t.cut
+	}
+	return false
+}
+
 func (a *app) streamTranslated(w http.ResponseWriter, resp *http.Response, tr translator, path string, data map[string]any, sgctx map[string]any, parent context.Context, requested, served string, started time.Time, usedFallback bool, fallbackReason string, userAgent string) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -45,7 +59,7 @@ func (a *app) streamTranslated(w http.ResponseWriter, resp *http.Response, tr tr
 				// parseable partials reach the judge — so the whole set is
 				// marked truncated from the translator's provenance flag.
 				if obj, derr := decodeObject(payload); derr == nil {
-					if ct, isChat := tr.(*chatTranslator); isChat && ct.cut {
+					if sgTranslatorCut(tr) {
 						sgState.markAllTruncated()
 					} else {
 						sgState.markMaxTokens(asString(asMap(obj["delta"])["stop_reason"]))

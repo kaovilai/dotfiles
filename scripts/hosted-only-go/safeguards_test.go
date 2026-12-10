@@ -807,3 +807,43 @@ func TestSafeguardsToolResultOutputNeverReachesJudge(t *testing.T) {
 		t.Fatalf("pending judgement for toolu_1 missing:\n%s", judgeBody)
 	}
 }
+
+// A Responses-bridged stream cut before response.completed never reports a
+// synthesized tool_use: tool-bearing cut replies say max_tokens, and the
+// translator's cut provenance drives the wrap's all-calls truncation
+// (GHAS review, dotfiles#670).
+func TestSafeguardsResponsesCutStreamNeverFakesToolUse(t *testing.T) {
+	sse := "event: response.created\n" +
+		`data: {"type":"response.created","response":{"id":"resp_1"}}` + "\n\n" +
+		"event: response.output_item.added\n" +
+		`data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"call_1","name":"Bash","arguments":""}}` + "\n\n" +
+		"event: response.function_call_arguments.done\n" +
+		`data: {"type":"response.function_call_arguments.done","item_id":"call_1","output_index":0,"arguments":"{\"command\":\"ls\"}"}` + "\n\n"
+	// EOF: no response.completed
+	tr := newResponsesTranslator()
+	rt, ok := tr.(*responsesTranslator)
+	if !ok {
+		t.Fatalf("not a responsesTranslator")
+	}
+	var events []string
+	_, err := tr.Stream(strings.NewReader(sse), func(event string, payload []byte) error {
+		events = append(events, event+":"+string(payload))
+		return nil
+	}, "glm")
+	if err != nil {
+		t.Fatalf("stream error: %v", err)
+	}
+	joined := strings.Join(events, "\n")
+	if !rt.cut {
+		t.Fatal("a cut Responses stream must set the cut provenance flag")
+	}
+	if !strings.Contains(joined, `"stop_reason":"max_tokens"`) {
+		t.Fatalf("a cut tool-bearing Responses stream must report max_tokens:\n%s", joined)
+	}
+	if strings.Contains(joined, `"stop_reason":"tool_use"`) {
+		t.Fatalf("a cut Responses stream must not report a completed tool_use:\n%s", joined)
+	}
+	if !sgTranslatorCut(tr) {
+		t.Fatal("sgTranslatorCut must see the responses cut flag")
+	}
+}

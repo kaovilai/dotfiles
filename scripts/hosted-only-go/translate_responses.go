@@ -12,7 +12,13 @@ import (
 
 // responsesTranslator bridges Messages <-> the OpenAI Responses API
 // (POST /v1/responses). One instance serves one request.
-type responsesTranslator struct{}
+// responsesTranslator bridges Messages clients to /v1/responses dialect
+// deployments. Cut mirrors chatTranslator.cut: set when the stream ended
+// cleanly without response.completed (generation never confirmed
+// completion), read by the safeguards translation wrap.
+type responsesTranslator struct {
+	cut bool
+}
 
 func newResponsesTranslator() translator { return &responsesTranslator{} }
 
@@ -973,10 +979,19 @@ func (t *responsesTranslator) Stream(r io.Reader, emit func(string, []byte) erro
 		return s.usage, err
 	}
 	if !s.finished {
+		// Clean EOF without response.completed: the reply was cut. A cut
+		// carrying a tool call reports max_tokens (never a synthesized
+		// tool_use — the safeguards wrap must not judge unconfirmed calls as
+		// complete); text-only replies keep the historical mapping.
+		t.cut = true
 		if err := s.drainPending(); err != nil {
 			return s.usage, err
 		}
-		if err := s.finish(respStopReason(s.hadTool, "", "")); err != nil {
+		stop := respStopReason(s.hadTool, "", "")
+		if s.hadTool {
+			stop = "max_tokens"
+		}
+		if err := s.finish(stop); err != nil {
 			return s.usage, err
 		}
 	}

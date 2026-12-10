@@ -182,12 +182,16 @@ func (a *app) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// field on every Messages request; with a classifier model configured,
 	// the proxy answers it server-side instead of letting the request go
 	// unanswered (which flips the session to the temporary client
-	// classifier). The field is stripped from the forwarded body; the shim
-	// loop owns its turn end-to-end and cannot host the injection, so those
-	// requests keep today's behavior.
+	// classifier). The field is stripped from EVERY forwarded body,
+	// shim turns included (GHAS review, dotfiles#670): the shim loop owns
+	// its turn end-to-end and cannot host the injection — those turns go
+	// unanswered in safeguards terms — but the raw field, including
+	// classifier_context, must never reach an upstream whose tolerance for
+	// it is unverified (the beta header is proven tolerated by the live
+	// pilot; the body field is not). On a degraded-to-strip plan the turn
+	// returns to the normal path and sgctx answers as usual.
 	var sgctx map[string]any
-	if a.cfg.SafeguardsClassifierModel != "" && isAnthropicPath(r.URL.Path) &&
-		(plan == nil || plan.Mode != "shim") {
+	if a.cfg.SafeguardsClassifierModel != "" && isAnthropicPath(r.URL.Path) {
 		sgctx = extractSafeguards(data)
 	}
 
