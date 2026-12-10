@@ -46,6 +46,14 @@ typeset -A per_flavor=(
     CONFIG             'serve subcommand flag default (route table path), never a proxy knob'
 )
 
+# --- enmaas exported keys --------------------------------------------------
+# hook_env exports; the test is its own process, so the leak is contained.
+# The "already present" snapshot must precede EVERY test-side export: since
+# the shared choke-point resolver landed, _hosted_only_proxy_vars itself
+# exports the judge knob, so a later snapshot would shadow hook_env's key.
+typeset -a ho_before
+ho_before=(${(k)parameters[(I)HOSTED_ONLY_*]})
+
 # --- hosted-only forwarded keys -------------------------------------------
 _hosted_only_proxy_vars claude >/dev/null || fail '_hosted_only_proxy_vars'
 _hosted_only_go_env
@@ -53,10 +61,6 @@ typeset -A hosted_keys
 local kv
 for kv in "${_hop_go_env[@]}"; do hosted_keys[${kv%%=*}]=1; done
 
-# --- enmaas exported keys --------------------------------------------------
-# hook_env exports; the test is its own process, so the leak is contained.
-typeset -a ho_before
-ho_before=(${(k)parameters[(I)HOSTED_ONLY_*]})
 _claude_enmaas_hook_env >/dev/null || fail '_claude_enmaas_hook_env'
 typeset -a enmaas_keys_raw
 enmaas_keys_raw=(${(k)parameters[(I)HOSTED_ONLY_*]})

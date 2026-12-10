@@ -105,11 +105,18 @@ _claude_copilot_unset_env() {
 # is overridden on purpose.
 _claude_endpoint_guard() {
     # A provider whose gateway answers the safeguards protocol server-side
-    # (hosted-only-go with HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL set) exports
-    # CLAUDE_PROVIDER_AUTO_MODE_SERVER=1 before invoking: sessions then ASK for
-    # server-side auto-mode review instead of pinning the client classifier
-    # (which retires ~2027-01, dotfiles#669). Unmarked endpoints keep the 0.
-    if [[ -n "${ANTHROPIC_BASE_URL-}" || -n "${ANTHROPIC_VERTEX_BASE_URL-}" ]]         && [[ -z "${CLAUDE_PROVIDER_AUTO_MODE_SERVER-}" ]]; then
+    # (hosted-only-go with HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL set)
+    # exports CLAUDE_PROVIDER_AUTO_MODE_SERVER set to its own base URL:
+    # sessions then ASK for server-side auto-mode review instead of pinning
+    # the client classifier (which retires ~2027-01, dotfiles#669). The guard
+    # is an ENDPOINT-SCOPED handshake: the marker must name the exact base
+    # URL of the endpoint it vouches for, so an ambient marker value leaked
+    # from other tooling (or copied out of the docs into a zshrc) can never
+    # un-guard a different gateway such as the vertex or copilot flavors.
+    if [[ -n "${ANTHROPIC_BASE_URL-}" ]]; then
+        [[ "${CLAUDE_PROVIDER_AUTO_MODE_SERVER-}" == "$ANTHROPIC_BASE_URL" ]] \
+            || export CLAUDE_CODE_AUTO_MODE_SERVER=0
+    elif [[ -n "${ANTHROPIC_VERTEX_BASE_URL-}" ]]; then
         export CLAUDE_CODE_AUTO_MODE_SERVER=0
     fi
     return 0

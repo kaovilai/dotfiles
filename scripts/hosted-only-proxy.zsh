@@ -225,6 +225,18 @@ _hosted_only_proxy_vars() {
           && "$_hop_glm" != *Muse-Spark-Open* && "$_hop_deepseek" != *Muse-Spark-Open* ]]; then
         print -ru2 -- "hosted-only: ALIAS_MODELS is set without rits/meta-models/Muse-Spark-Open-816B-A42B-NVFP4 — sessions that stored the retired Muse id will get 400 on continue; add it to the list."
     fi
+    # The safeguards judge resolves HERE, at the single choke point every
+    # ensure / fingerprint / staleness / dry-run path shares (GHAS review,
+    # dotfiles#670): resolving only in the two launchers left every
+    # non-launcher path (the proxy restart helpers, the
+    # llm-proxy-restart-required staleness checks, llm-proxy-sync on every
+    # fleet-sync pass, the GHA workflow) hashing the knob empty — a
+    # feature-OFF fingerprint against the launchers' feature-ON one, so the
+    # daemon read stale from each helper forever and the sync idle-restart
+    # would silently disable the judge while launched sessions kept asking.
+    # Resolution is idempotent; the launchers' own direct calls stay
+    # consistent (their resolved exports re-resolve to themselves).
+    _hosted_only_safeguards_judge >/dev/null
 }
 
 # A pin of a retired id (or a claude-* alias) is still a real request: the proxy
@@ -353,12 +365,18 @@ _hosted_only_go_bin() {
 # stripped BEFORE the slot mapping (glm[1m] must land on the glm slot, not
 # the bare short name). Prints the resolved id.
 _hosted_only_safeguards_judge() {
-    local v="${HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL:-$_hop_deepseek}"
+    # Slot-independent fallbacks: this runs in contexts where _hosted_only_proxy_vars
+    # has not run (the EnMaaS controller's _claude_enmaas_hook_env, the knob-parity
+    # test, the bare shared-env users), so the slots fall back to their knob
+    # chains — the same defaults _hosted_only_proxy_vars itself resolves.
+    local glm="${_hop_glm:-${HOSTED_ONLY_GLM_MODEL:-${GLM_HYBRID_MODEL:-rits/zai-org/glm-5-3}}}"
+    local ds="${_hop_deepseek:-${HOSTED_ONLY_DEEPSEEK_MODEL:-${GLM_HYBRID_DEEPSEEK_MODEL:-rits/deepseek-ai/DeepSeek-V4.1-Flash-1017}}}"
+    local v="${HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL:-$ds}"
     v="${v%\[1m\]}"
     case "$v" in
         (none|off) v="" ;;
-        (glm) v="$_hop_glm" ;;
-        (deepseek) v="$_hop_deepseek" ;;
+        (glm) v="$glm" ;;
+        (deepseek) v="$ds" ;;
     esac
     export HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL="$v"
     print -r -- "$v"
@@ -454,7 +472,7 @@ _hosted_only_go_shared_env() {
         "HOSTED_ONLY_PARALLEL_MCP=$(_hosted_only_knob PARALLEL_MCP https://mcp.parallel.ai/mcp)"
         "HOSTED_ONLY_PARALLEL_ACCOUNT=$(_hosted_only_knob PARALLEL_ACCOUNT https://api.parallel.ai/account)"
         "HOSTED_ONLY_CLASSIFIER_ROUTE_MODEL=$(_hosted_only_knob CLASSIFIER_ROUTE_MODEL '')"
-        "HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL=$(_hosted_only_knob SAFEGUARDS_CLASSIFIER_MODEL '')"
+        "HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL=$(_hosted_only_safeguards_judge)"
         "HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_TIMEOUT_SECONDS=$(_hosted_only_knob SAFEGUARDS_CLASSIFIER_TIMEOUT_SECONDS 30)"
         "HOSTED_ONLY_QUOTA_MONTH_TZ=$(_hosted_only_knob QUOTA_MONTH_TZ UTC)"
     )

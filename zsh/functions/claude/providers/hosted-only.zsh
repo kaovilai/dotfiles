@@ -52,7 +52,7 @@
 # Auto-mode review: the proxy ANSWERS the safeguards protocol server-side
 # (HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL, default the DeepSeek fallback slot;
 # the client-side classifier it replaces retires ~2027-01). Sessions ask for
-# server review via CLAUDE_PROVIDER_AUTO_MODE_SERVER=1 (the endpoint guard and
+# server review via CLAUDE_PROVIDER_AUTO_MODE_SERVER set to the flavor's base URL
 # the settings pin both honor it, dotfiles#669). Set
 # HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL=none to fall back to today's
 # client-side classification while it still exists.
@@ -148,7 +148,7 @@ _claude_hosted_launch() (
     unset ENMAAS_API_KEY OPENAI_API_KEY ANTHROPIC_FOUNDRY_API_KEY \
         ANTHROPIC_FOUNDRY_RESOURCE ANTHROPIC_FOUNDRY_BASE_URL CLAUDE_CODE_API_KEY_HELPER
     if [[ -n "$safeguards" ]]; then
-        export CLAUDE_PROVIDER_AUTO_MODE_SERVER=1
+        export CLAUDE_PROVIDER_AUTO_MODE_SERVER="$_hop_base"
     else
         unset CLAUDE_PROVIDER_AUTO_MODE_SERVER
     fi
