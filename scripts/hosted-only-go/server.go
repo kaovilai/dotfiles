@@ -978,6 +978,16 @@ pump:
 				obj := frameDataObject(frame)
 				state.observe(obj)
 				if holding {
+					// Protocol completion inside the hold: message_stop is the
+					// client's complete-reply signal — run classification and
+					// release the held tail NOW, not at transport EOF. An
+					// upstream that keeps the body open (or pings forever)
+					// must not stall an already-finished reply past any idle
+					// timeout (CodeRabbit, dotfiles#670).
+					if obj != nil && asString(obj["type"]) == "message_stop" {
+						tail = append(tail, append([]byte(nil), frame...))
+						break pump
+					}
 					tail = append(tail, append([]byte(nil), frame...))
 					continue
 				}
@@ -987,15 +997,6 @@ pump:
 						tail = append(tail, append([]byte(nil), frame...))
 						continue
 					}
-				}
-				if holding && obj != nil && asString(obj["type"]) == "message_stop" {
-					// Protocol completion: the client holds a complete reply;
-					// run classification and release the held tail NOW, not at
-					// transport EOF — an upstream that keeps the body open (or
-					// pings forever) must not stall an already-finished reply
-					// past any idle timeout (CodeRacket, dotfiles#670).
-					tail = append(tail, append([]byte(nil), frame...))
-					break pump
 				}
 				if !write(frame) {
 					break pump

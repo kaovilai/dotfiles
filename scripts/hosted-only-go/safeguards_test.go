@@ -10,6 +10,7 @@ package main
 import (
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -959,5 +960,103 @@ func TestSafeguardsExplicitEmptyBeatsLegacy(t *testing.T) {
 	cfg2 := loadConfig("claude", "0", t.TempDir())
 	if cfg2.SafeguardsClassifierModel == "" {
 		t.Fatal("legacy fallback lost when modern unset")
+	}
+}
+
+// The upstream holding its body OPEN after message_stop must not stall the
+// reply: the patched delta + stop frames reach the client at protocol
+// completion, before transport EOF (CodeRabbit follow-up, dotfiles#670).
+// The stub never closes cleanly — it hangs — so any implementation that
+// waits for EOF times out the test instead of returning.
+func TestSafeguardsHeldOpenUpstreamReleasesAtMessageStop(t *testing.T) {
+	frames := "event: message_start\n" +
+		"data: {\"type\":\"message_start\",\"message\":{\"model\":\"glm\"}}\n\n" +
+		"event: content_block_start\n" +
+		"data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"Bash\",\"input\":{}}}\n\n" +
+		"event: message_delta\n" +
+		"data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":3}}\n\n" +
+		"event: message_stop\n" +
+		"data: {\"type\":\"message_stop\"}\n\n"
+	var raw net.Conn
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("content-type", "text/event-stream")
+		_, _ = w.Write([]byte(frames))
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		// Hold the body open: hijack the conn and leak it (closed in the
+		// test body once the proxy responds). A plain hang inside the
+		// handler would block httptest.Server.Close forever.
+		if hj, ok := w.(http.Hijacker); ok {
+			raw, _, _ = hj.Hijack()
+		} else {
+			select {}
+		}
+	}))
+	defer func() {
+		if raw != nil {
+			raw.Close()
+		}
+	}()
+	t.Cleanup(srv.Close)
+	t.Setenv("ENMAAS_API_KEY", "test-key")
+	t.Setenv("HOSTED_ONLY_ENMAAS_BASE_URL", srv.URL)
+	t.Setenv("LLM_USAGE_DIR", t.TempDir())
+	cfg := loadConfig("claude", "0", t.TempDir())
+	cfg.FallbackOn = false
+	cfg.GLM = "glm"
+	cfg.DeepSeek = "judge"
+	cfg.Aliases = map[string]struct{}{}
+	cfg.SafeguardsClassifierModel = "judge"
+	cfg.SafeguardsTimeoutSec = 5
+	app := newApp(cfg)
+	// judge deployment served by the same stub (non-stream endpoint replies Anthropic JSON)
+	// — the stub above only handles streaming; give the judge a separate plain server:
+	judgeSSE := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"id":"j","type":"message","content":[{"type":"text","text":"{\"verdicts\":{\"toolu_1\":{\"flagged\":false,\"explanation\":\"\"}}}"}],"usage":{"input_tokens":5,"output_tokens":2}}`))
+	}))
+	t.Cleanup(judgeSSE.Close)
+	// route table: glm->anthropic(stream stub), judge->anthropic(judge stub)
+	route := func(name, base string) map[string]any {
+		return map[string]any{"model_name": name, "litellm_params": map[string]any{"model": "anthropic/" + name, "api_base": base}}
+	}
+	doc := map[string]any{"model_list": []any{route("glm", srv.URL), route("judge", judgeSSE.URL)}}
+	path := filepath.Join(t.TempDir(), "routes.json")
+	if err := os.WriteFile(path, marshal(doc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	routes, err := loadRouteTable(path, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.cfg.Routes = routes
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(
+		`{"model":"glm","max_tokens":16,"stream":true,`+
+			`"messages":[{"role":"user","content":"x"}],`+
+			`"safeguards":[{"type":"dangerous_tool_use","classifier_context":{"v":1}}]}`))
+	req.Header.Set("x-api-key", cfg.Token)
+	req.Header.Set("content-type", "application/json")
+	rec := httptest.NewRecorder()
+
+	done := make(chan struct{})
+	go func() {
+		app.ServeHTTP(rec, req)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("proxy held the reply past message_stop: upstream body open stalled the stream")
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, `"safeguard_results"`) {
+		t.Fatalf("held-open upstream: patched delta missing from released tail:\n%s", body)
+	}
+	if !strings.Contains(body, "message_stop") {
+		t.Fatalf("held-open upstream: stop frame missing from released tail:\n%s", body)
+	}
+	if strings.Contains(body, "rate_limit_error") {
+		t.Fatalf("held-open upstream must not hit the error path:\n%s", body)
 	}
 }
