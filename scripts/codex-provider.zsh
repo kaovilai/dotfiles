@@ -15,7 +15,7 @@
 # travels in T3's per-instance launchArgs as `-c` config overrides, the same
 # mechanism T3's own managed Codex runtime uses.
 #
-# enmaas: all EnMaaS models through the shared local LiteLLM proxy that
+# enmaas: all EnMaaS models through the shared local Go proxy that
 # claude-enmaas uses (default 127.0.0.1:4146, CLAUDE_ENMAAS_PROXY_PORT; started on
 # demand by _claude_enmaas_codex_proxy, zsh/functions/claude/providers/enmaas.zsh,
 # which also documents its hooks). GPT/Gemini ids pass through as on the direct
@@ -41,7 +41,7 @@
 # Flash (multimodal, fallback + vision target; the 2026-11-14 swap and its
 # 11-16 revert moved only these ids), both 1M
 # context, both served by the shared :4148 proxy (#599 merge: one
-# LiteLLM, openai-dialect groups suffixed #openai, chosen by the pre-call hook;
+# route table), openai-dialect groups suffixed #openai, chosen by the pre-call hook;
 # the catalog and wiring below keep the bare ids). Codex's guardian reuses the
 # main model's provider with only the model swapped, so the reviewer
 # (HOSTED_ONLY_REVIEW_MODEL, default the fallback slot, DeepSeek) must be a model the proxy routes

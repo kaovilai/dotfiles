@@ -432,6 +432,8 @@ _hosted_only_go_shared_env() {
         "HOSTED_ONLY_PARALLEL_MCP=$(_hosted_only_knob PARALLEL_MCP https://mcp.parallel.ai/mcp)"
         "HOSTED_ONLY_PARALLEL_ACCOUNT=$(_hosted_only_knob PARALLEL_ACCOUNT https://api.parallel.ai/account)"
         "HOSTED_ONLY_CLASSIFIER_ROUTE_MODEL=$(_hosted_only_knob CLASSIFIER_ROUTE_MODEL '')"
+        "HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL=$(_hosted_only_knob SAFEGUARDS_CLASSIFIER_MODEL '')"
+        "HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_TIMEOUT_SECONDS=$(_hosted_only_knob SAFEGUARDS_CLASSIFIER_TIMEOUT_SECONDS 30)"
         "HOSTED_ONLY_QUOTA_MONTH_TZ=$(_hosted_only_knob QUOTA_MONTH_TZ UTC)"
     )
 }

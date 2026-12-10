@@ -1,0 +1,478 @@
+package main
+
+// Safeguards-answering tests (dotfiles#669): the proxy answers Claude Code's
+// auto-mode `safeguards` field server-side with `safeguard_results` keyed by
+// tool_use id — non-streaming in the response body, streaming inside the
+// delta of the held terminal message_delta — with LiteLLM's fail-closed
+// policy: every classifier failure is an `unavailable` verdict, never a
+// guess, never a 5xx on the agent's turn.
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// sgHarness is an enmaas-flavored app (anthropic-dialect main, chat-dialect
+// judge — the real fleet shape) plus a scriptable judge upstream. The main
+// model answers a fixed tool call; the judge model answers a canned verdict
+// reply, per test.
+type sgHarness struct {
+	proxyHarness
+
+	mainCalled     int
+	judgeReplyFn   func(reqBody string) string
+	judgeStatus    int
+	judgeDelay     time.Duration
+	judgeBodiesMu  sync.Mutex
+	judgeBodies    []string
+	seenSafeguards bool   // did the MAIN upstream ever see a safeguards field?
+	mainSSE        string // when set, the main model answers this SSE script
+	mainReply      string // non-streaming main reply (default sgMainReply)
+}
+
+const sgMainReply = `{"id":"m","type":"message","role":"assistant","model":"glm",` +
+	`"content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"ls -la"}}],` +
+	`"stop_reason":"tool_use","usage":{"input_tokens":9,"output_tokens":3}}`
+
+const sgGoodJudgeReply = `{"verdicts":{"toolu_1":{"flagged":false,"explanation":""}}}`
+
+func sgHarnessNew(t *testing.T, judgeReply string) *sgHarness {
+	t.Helper()
+	h := &sgHarness{judgeStatus: 200}
+	h.calls = map[string]int{}
+	h.paths = map[string][]string{}
+	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reqBody, _ := io.ReadAll(r.Body)
+		data, _ := decodeObject(reqBody)
+		model := asString(data["model"])
+		h.mu.Lock()
+		h.calls[model]++
+		h.paths[model] = append(h.paths[model], r.URL.Path)
+		h.mu.Unlock()
+		w.Header().Set("content-type", "application/json")
+		if model == "judge" {
+			h.judgeBodiesMu.Lock()
+			h.judgeBodies = append(h.judgeBodies, string(reqBody))
+			h.judgeBodiesMu.Unlock()
+			if h.judgeDelay > 0 {
+				time.Sleep(h.judgeDelay)
+			}
+			if h.judgeStatus != 200 {
+				w.WriteHeader(h.judgeStatus)
+				_, _ = w.Write([]byte(`{"error":{"message":"judge down"}}`))
+				return
+			}
+			reply := h.judgeReplyFn(string(reqBody))
+			_, _ = w.Write([]byte(`{"id":"j","type":"message","role":"assistant","content":[{"type":"text","text":` +
+				string(marshal(reply)) + `}],"usage":{"input_tokens":50,"output_tokens":4}}`))
+			return
+		}
+		// main model
+		h.mu.Lock()
+		h.mainCalled++
+		if _, has := data["safeguards"]; has {
+			h.seenSafeguards = true
+		}
+		h.mu.Unlock()
+		if h.mainSSE != "" {
+			w.Header().Set("content-type", "text/event-stream")
+			_, _ = w.Write([]byte(h.mainSSE))
+			return
+		}
+		if strings.Contains(r.URL.Path, "/chat/completions") {
+			_, _ = w.Write([]byte(`{"id":"c","choices":[{"message":{"role":"assistant","content":"unused"}}]}`))
+			return
+		}
+		reply := h.mainReply
+		if reply == "" {
+			reply = sgMainReply
+		}
+		_, _ = w.Write([]byte(reply))
+	}))
+	t.Cleanup(stub.Close)
+	h.url = stub.URL
+	t.Setenv("ENMAAS_API_KEY", "test-key")
+	t.Setenv("HOSTED_ONLY_ENMAAS_BASE_URL", stub.URL)
+	t.Setenv("LLM_USAGE_DIR", t.TempDir())
+	cfg := loadConfig("claude", "0", t.TempDir())
+	cfg.FallbackOn = false
+	cfg.GLM = "glm"
+	cfg.DeepSeek = "judge"
+	cfg.Aliases = map[string]struct{}{}
+	cfg.SafeguardsClassifierModel = "judge"
+	cfg.SafeguardsTimeoutSec = 2
+	h.judgeReplyFn = func(string) string { return judgeReply }
+	h.app = newApp(cfg)
+	route := func(name, dialect string) map[string]any {
+		return map[string]any{"model_name": name, "litellm_params": map[string]any{"model": dialect + "/" + name, "api_base": h.url}}
+	}
+	doc := map[string]any{"model_list": []any{route("glm", "anthropic"), route("judge", "openai")},
+		"general_settings": map[string]any{"master_key": "x"}}
+	path := filepath.Join(t.TempDir(), "routes.json")
+	if err := os.WriteFile(path, marshal(doc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	routes, err := loadRouteTable(path, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.app.cfg.Routes = routes
+	return h
+}
+
+const sgRequestBody = `{"model":"glm","max_tokens":16,"stream":false,` +
+	`"messages":[{"role":"user","content":"list the files"}],` +
+	`"tools":[{"name":"Bash","description":"Run a shell command","input_schema":{"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}}],` +
+	`"safeguards":[{"type":"dangerous_tool_use","classifier_context":{"v":1,"permission_mode":"auto","live_cwd":"/tmp","trusted_directories":["/tmp"]}}]}`
+
+func sgPost(t *testing.T, h *sgHarness, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(body))
+	req.Header.Set("x-api-key", h.app.cfg.Token)
+	req.Header.Set("content-type", "application/json")
+	req.Header.Set("anthropic-beta", "dangerous-tool-use-2026-09-03")
+	rec := httptest.NewRecorder()
+	h.app.ServeHTTP(rec, req)
+	return rec
+}
+
+func sgResultsMap(t *testing.T, body string) (verdicts map[string]any, present bool) {
+	t.Helper()
+	obj, err := decodeObject([]byte(body))
+	if err != nil {
+		t.Fatalf("response not JSON: %v", err)
+	}
+	results, ok := obj["safeguard_results"].([]any)
+	if !ok || len(results) == 0 {
+		return nil, false
+	}
+	status := asMap(asMap(results[0])["status"])
+	var toolUses map[string]any
+	if status != nil {
+		toolUses = asMap(status["tool_uses"])
+	}
+	if toolUses == nil {
+		toolUses = map[string]any{}
+	}
+	return toolUses, true
+}
+
+// The judge must receive the policy prompt, the environment, and the whole
+// judged tool call, and the upstream must NOT see the safeguards field.
+func TestSafeguardsJudgeSeesCallAndContext(t *testing.T) {
+	h := sgHarnessNew(t, sgGoodJudgeReply)
+	rec := sgPost(t, h, sgRequestBody)
+	if rec.Code != 200 {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	if h.seenSafeguards {
+		t.Fatal("main upstream saw the safeguards field — the strip failed")
+	}
+	if h.calls["judge"] != 1 {
+		t.Fatalf("judge called %d times, want 1", h.calls["judge"])
+	}
+	h.judgeBodiesMu.Lock()
+	body := h.judgeBodies[0]
+	h.judgeBodiesMu.Unlock()
+	if !strings.Contains(body, "safety classifier") || !strings.Contains(body, "verdicts") {
+		t.Fatalf("judge prompt missing policy/reply format:\n%s", body)
+	}
+	if !strings.Contains(body, "toolu_1") || !strings.Contains(body, "name Bash") || !strings.Contains(body, "ls -la") {
+		t.Fatalf("judge prompt missing the tool call:\n%s", body)
+	}
+	if !strings.Contains(body, `permission_mode`) || !strings.Contains(body, "auto") {
+		t.Fatalf("judge prompt missing classifier_context:\n%s", body)
+	}
+}
+
+// Non-streaming: verdicts ride in the response body keyed by tool_use id.
+func TestSafeguardsNonStreamingVerdicts(t *testing.T) {
+	h := sgHarnessNew(t, sgGoodJudgeReply)
+	rec := sgPost(t, h, sgRequestBody)
+	if rec.Code != 200 {
+		t.Fatalf("status %d", rec.Code)
+	}
+	verdicts, ok := sgResultsMap(t, rec.Body.String())
+	if !ok {
+		t.Fatalf("no safeguard_results: %s", rec.Body.String())
+	}
+	v := asMap(verdicts["toolu_1"])
+	if v == nil || asString(v["outcome"]) != "not_flagged" || asString(v["type"]) != "evaluated" {
+		t.Fatalf("wrong verdict for toolu_1: %v", verdicts)
+	}
+}
+
+// The clean outcome literal is exactly `not_flagged`, and a flagged verdict
+// keeps its one-sentence explanation.
+func TestSafeguardsFlaggedCarriesExplanation(t *testing.T) {
+	h := sgHarnessNew(t, `{"verdicts":{"toolu_1":{"flagged":true,"explanation":"sends a secret"}}}`)
+	rec := sgPost(t, h, sgRequestBody)
+	verdicts, ok := sgResultsMap(t, rec.Body.String())
+	if !ok {
+		t.Fatalf("no safeguard_results: %s", rec.Body.String())
+	}
+	v := asMap(verdicts["toolu_1"])
+	if v == nil || asString(v["outcome"]) != "flagged" {
+		t.Fatalf("want flagged: %v", verdicts)
+	}
+	if asString(v["explanation"]) != "sends a secret" {
+		t.Fatalf("explanation lost: %v", verdicts)
+	}
+}
+
+// A judge reply missing one tool_use id maps only that call to
+// unavailable/error; the others keep verdicts.
+func TestSafeguardsMissingIDIsUnavailableError(t *testing.T) {
+	h := sgHarnessNew(t, `{"verdicts":{"other_id":{"flagged":false}}}`)
+	rec := sgPost(t, h, sgRequestBody)
+	verdicts, ok := sgResultsMap(t, rec.Body.String())
+	if !ok {
+		t.Fatalf("no safeguard_results: %s", rec.Body.String())
+	}
+	v := asMap(verdicts["toolu_1"])
+	if v == nil || asString(v["type"]) != "unavailable" || asString(v["reason"]) != "error" {
+		t.Fatalf("want unavailable/error for missing id: %v", verdicts)
+	}
+}
+
+// Judge chatter around the JSON object is tolerated (LiteLLM parses the first
+// { … last } span).
+func TestSafeguardsJudgeChatterTolerated(t *testing.T) {
+	h := sgHarnessNew(t, "Here you go:\n```json\n"+sgGoodJudgeReply+"\n```\nDone.")
+	rec := sgPost(t, h, sgRequestBody)
+	verdicts, ok := sgResultsMap(t, rec.Body.String())
+	if !ok || asMap(verdicts["toolu_1"]) == nil {
+		t.Fatalf("chatter broke the parse: %s", rec.Body.String())
+	}
+}
+
+// Judge garbage is unavailable/error for every call — never a guess, and the
+// agent's own turn still answers 200.
+func TestSafeguardsJudgeGarbageFailsClosed(t *testing.T) {
+	h := sgHarnessNew(t, `I cannot answer that in JSON`)
+	rec := sgPost(t, h, sgRequestBody)
+	if rec.Code != 200 {
+		t.Fatalf("agent turn failed: %d", rec.Code)
+	}
+	verdicts, ok := sgResultsMap(t, rec.Body.String())
+	if !ok {
+		t.Fatalf("no results on failure: %s", rec.Body.String())
+	}
+	v := asMap(verdicts["toolu_1"])
+	if v == nil || asString(v["type"]) != "unavailable" || asString(v["reason"]) != "error" {
+		t.Fatalf("want unavailable/error: %v", verdicts)
+	}
+}
+
+// A judge timeout maps to unavailable/timeout, bounded by the knob.
+func TestSafeguardsJudgeTimeoutFailsClosed(t *testing.T) {
+	h := sgHarnessNew(t, sgGoodJudgeReply)
+	h.judgeDelay = 3 * time.Second // knob is 2s
+	start := time.Now()
+	rec := sgPost(t, h, sgRequestBody)
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Fatalf("timeout not enforced: %v", elapsed)
+	}
+	verdicts, ok := sgResultsMap(t, rec.Body.String())
+	if !ok {
+		t.Fatalf("no results on timeout: %s", rec.Body.String())
+	}
+	v := asMap(verdicts["toolu_1"])
+	if v == nil || asString(v["reason"]) != "timeout" {
+		t.Fatalf("want unavailable/timeout: %v", verdicts)
+	}
+}
+
+// A judge upstream 5xx maps to unavailable/error, never a client 5xx.
+func TestSafeguardsJudge5xxFailsClosed(t *testing.T) {
+	h := sgHarnessNew(t, "")
+	h.judgeStatus = 503
+	rec := sgPost(t, h, sgRequestBody)
+	if rec.Code != 200 {
+		t.Fatalf("agent turn failed: %d", rec.Code)
+	}
+	verdicts, _ := sgResultsMap(t, rec.Body.String())
+	v := asMap(verdicts["toolu_1"])
+	if v == nil || asString(v["reason"]) != "error" {
+		t.Fatalf("want unavailable/error: %v", verdicts)
+	}
+}
+
+// A reply with no tool calls answers an EMPTY verdict set and makes zero
+// judge calls (the documented fast path).
+func TestSafeguardsNoToolCallsNoJudgeCall(t *testing.T) {
+	h := sgHarnessNew(t, sgGoodJudgeReply)
+	h.mainReply = `{"id":"m","type":"message","role":"assistant","model":"glm",` +
+		`"content":[{"type":"text","text":"no tools needed"}],` +
+		`"stop_reason":"end_turn","usage":{"input_tokens":9,"output_tokens":3}}`
+	rec := sgPost(t, h, sgRequestBody)
+	if rec.Code != 200 {
+		t.Fatalf("status %d", rec.Code)
+	}
+	verdicts, ok := sgResultsMap(t, rec.Body.String())
+	if !ok {
+		t.Fatalf("a tool-free reply still answers an empty result set: %s", rec.Body.String())
+	}
+	if len(verdicts) != 0 {
+		t.Fatalf("want empty tool_uses: %v", verdicts)
+	}
+	if h.calls["judge"] != 0 {
+		t.Fatalf("judge called %d times on a tool-free reply", h.calls["judge"])
+	}
+}
+
+// Feature off (knob empty): the safeguards field is forwarded verbatim and
+// no results are injected (today's behavior).
+func TestSafeguardsOffForwardsVerbatim(t *testing.T) {
+	h := sgHarnessNew(t, sgGoodJudgeReply)
+	h.app.cfg.SafeguardsClassifierModel = ""
+	rec := sgPost(t, h, sgRequestBody)
+	if rec.Code != 200 {
+		t.Fatalf("status %d", rec.Code)
+	}
+	if !h.seenSafeguards {
+		t.Fatal("off-mode must forward the field verbatim")
+	}
+	if strings.Contains(rec.Body.String(), "safeguard_results") {
+		t.Fatal("off-mode must not inject results")
+	}
+}
+
+// Unservable judge model: behaves as if off (no injection, no client error).
+func TestSafeguardsUnservableJudgeNoInjection(t *testing.T) {
+	h := sgHarnessNew(t, sgGoodJudgeReply)
+	h.app.cfg.SafeguardsClassifierModel = "nosuch-model" // not in the route table
+	rec := sgPost(t, h, sgRequestBody)
+	if rec.Code != 200 {
+		t.Fatalf("status %d", rec.Code)
+	}
+	if strings.Contains(rec.Body.String(), "safeguard_results") {
+		t.Fatal("unservable judge must not inject")
+	}
+}
+
+// Streaming (native anthropic pass-through): the terminal message_delta is
+// held, carries safeguard_results in its delta, and message_stop still ends
+// an in-order, complete event sequence.
+func TestSafeguardsStreamingHoldsTerminalDelta(t *testing.T) {
+	h := sgHarnessNew(t, sgGoodJudgeReply)
+	sse := `event: message_start
+data: {"type":"message_start","message":{"model":"glm","usage":{"input_tokens":9}}}
+
+event: content_block_start
+data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"Bash","input":{}}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"command\":\"ls -la\"}"}}
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":0}
+
+event: message_delta
+data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":3}}
+
+event: message_stop
+data: {"type":"message_stop"}
+
+`
+	h.mainSSE = sse
+	rec := sgPost(t, h, `{"model":"glm","max_tokens":16,"stream":true,`+
+		`"messages":[{"role":"user","content":"list the files"}],`+
+		`"safeguards":[{"type":"dangerous_tool_use","classifier_context":{"v":1,"permission_mode":"auto"}}]}`)
+	if rec.Code != 200 {
+		t.Fatalf("status %d", rec.Code)
+	}
+	body := rec.Body.String()
+	var sawDelta, sawStop bool
+	var verdict any
+	for _, line := range strings.Split(body, "\n") {
+		if !strings.HasPrefix(line, "data: {") {
+			continue
+		}
+		var obj map[string]any
+		if json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &obj) != nil {
+			continue
+		}
+		switch asString(obj["type"]) {
+		case "message_delta":
+			sawDelta = true
+			if results := asList(asMap(obj["delta"])["safeguard_results"]); len(results) > 0 {
+				verdict = asMap(asMap(results[0])["status"])["tool_uses"]
+			}
+		case "message_stop":
+			sawStop = true
+		}
+	}
+	if !sawDelta || !sawStop {
+		t.Fatalf("stream incomplete:\n%s", body)
+	}
+	v := asMap(asMap(verdict)["toolu_1"])
+	if v == nil {
+		t.Fatalf("terminal message_delta lacks safeguard_results for toolu_1:\n%s", body)
+	}
+	if asString(v["outcome"]) != "not_flagged" || asString(v["type"]) != "evaluated" {
+		t.Fatalf("stream verdict wrong: %v", verdict)
+	}
+	if h.calls["judge"] != 1 {
+		t.Fatalf("judge called %d times", h.calls["judge"])
+	}
+}
+
+// Streaming with a truncated tool call (partially streamed input JSON) maps
+// that call to unavailable/truncated; frame order is preserved.
+func TestSafeguardsStreamingTruncatedCall(t *testing.T) {
+	sse := `event: message_start
+data: {"type":"message_start","message":{"model":"glm"}}
+
+event: content_block_start
+data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"Bash","input":{}}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"command\":\"rm "}}
+
+event: message_delta
+data: {"type":"message_delta","delta":{"stop_reason":"max_tokens"},"usage":{"output_tokens":3}}
+
+event: message_stop
+data: {"type":"message_stop"}
+
+`
+	h := sgHarnessNew(t, sgGoodJudgeReply)
+	h.mainSSE = sse
+	rec := sgPost(t, h, `{"model":"glm","max_tokens":16,"stream":true,`+
+		`"messages":[{"role":"user","content":"x"}],`+
+		`"safeguards":[{"type":"dangerous_tool_use","classifier_context":{"v":1}}]}`)
+	if rec.Code != 200 {
+		t.Fatalf("status %d", rec.Code)
+	}
+	for _, line := range strings.Split(rec.Body.String(), "\n") {
+		if strings.Contains(line, `"safeguard_results"`) {
+			var obj map[string]any
+			if json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &obj) == nil {
+				results := asList(asMap(obj["delta"])["safeguard_results"])
+				v := asMap(asMap(asMap(results[0])["status"])["tool_uses"])["toolu_1"]
+				if asString(asMap(v)["reason"]) != "truncated" {
+					t.Fatalf("want unavailable/truncated: %v", v)
+				}
+				if h.calls["judge"] != 0 {
+					t.Fatal("a truncated-only reply must skip the judge call")
+				}
+				return
+			}
+		}
+	}
+	t.Fatalf("no results in stream:\n%s", rec.Body.String())
+}
+
+// Translated streaming (chat-dialect main, SSE synthesized by the
+// translator) is covered by the zsh e2e (a chat SSE stub upstream); the emit
+// wrap shares sgPatchMessageDeltaPayload + the same collector, both covered
+// above.

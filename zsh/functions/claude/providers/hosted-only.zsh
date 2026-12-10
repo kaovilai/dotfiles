@@ -49,8 +49,13 @@
 # an error at all; a month-end quota still fails fast (x-should-retry:false)
 # for T3 to snooze on. Verified against claude 2.1.322
 # (docs/notes/claude-code-429-503-handling.md).
-# CLAUDE_CODE_AUTO_MODE_SERVER=0 keeps auto-mode review client-side, where
-# the classifier model above applies.
+# Auto-mode review: the proxy ANSWERS the safeguards protocol server-side
+# (HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL, default the DeepSeek fallback slot;
+# the client-side classifier it replaces retires ~2027-01). Sessions ask for
+# server review via CLAUDE_PROVIDER_AUTO_MODE_SERVER=1 (the endpoint guard and
+# the settings pin both honor it, dotfiles#669). Set
+# HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL=none to fall back to today's
+# client-side classification while it still exists.
 #
 # Key: ENMAAS_API_KEY, passed only to the proxy. Stop it with
 # claude-hosted-only-kill (identity-checked; only after sessions finish).
@@ -77,6 +82,13 @@ _claude_hosted_launch() (
     # the proxy's pair picker (classifier calls are image-free and can run on
     # either). Knobs override.
     classifier="$(_claude_hosted_ref "${HOSTED_ONLY_CLASSIFIER_MODEL:-$ds}" "$glm" "$ds")"
+    # Safeguards judge for server-side auto-mode review (dotfiles#669): default
+    # the fallback slot — a cross-vendor judge decorrelates GLM's own failure
+    # modes, and the classification input is trimmed text either way. "none"
+    # opts out: no strip, no injection, guard keeps pinning the client side.
+    local safeguards="${HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL-}"
+    [[ "$safeguards" == none ]] && safeguards=""
+    [[ -n "$safeguards" ]] && safeguards="$(_claude_hosted_ref "$safeguards" "$glm" "$ds")"
     small="$(_claude_hosted_ref "${HOSTED_ONLY_SMALL_FAST_MODEL:-$ds}" "$glm" "$ds")"
     # Subagents do the coding: the primary slot (GLM 5.3 tops Artificial
     # Analysis' Coding Agent Index, 48.9 vs DeepSeek's 46.3).
@@ -110,7 +122,7 @@ _claude_hosted_launch() (
         apiKeyHelper: "",
         mcpServers: (if $mcpurl == "" then {} else {parallel: {type: "http", url: $mcpurl}} end),
         env: {ANTHROPIC_CUSTOM_HEADERS: "", CLAUDE_CODE_USE_VERTEX: "0", CLAUDE_CODE_USE_BEDROCK: "0",
-          CLAUDE_CODE_USE_FOUNDRY: "0", CLAUDE_CODE_AUTO_MODE_SERVER: "0",
+          CLAUDE_CODE_USE_FOUNDRY: "0", CLAUDE_CODE_AUTO_MODE_SERVER: "$([[ -n "$safeguards" ]] && print 1 || print 0)",
           CLAUDE_CODE_MAX_RETRIES: $retries, CLAUDE_CODE_RETRY_WATCHDOG: "1",
           CLAUDE_CODE_MAX_OUTPUT_TOKENS: $maxout,
           ANTHROPIC_SMALL_FAST_MODEL: $small, CLAUDE_CODE_SUBAGENT_MODEL: $sub,
@@ -122,6 +134,12 @@ _claude_hosted_launch() (
     _claude_copilot_unset_env
     unset ENMAAS_API_KEY OPENAI_API_KEY ANTHROPIC_FOUNDRY_API_KEY \
         ANTHROPIC_FOUNDRY_RESOURCE ANTHROPIC_FOUNDRY_BASE_URL CLAUDE_CODE_API_KEY_HELPER
+    if [[ -n "$safeguards" ]]; then
+        export HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL="$safeguards"
+        export CLAUDE_PROVIDER_AUTO_MODE_SERVER=1
+    else
+        unset HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL CLAUDE_PROVIDER_AUTO_MODE_SERVER
+    fi
     export ANTHROPIC_BASE_URL="$_hop_base" ANTHROPIC_API_KEY='' ANTHROPIC_AUTH_TOKEN="$_hop_token" \
         ANTHROPIC_MODEL="$glm1m" ANTHROPIC_DEFAULT_OPUS_MODEL="$glm1m" \
         ANTHROPIC_DEFAULT_SONNET_MODEL="$classifier" ANTHROPIC_DEFAULT_HAIKU_MODEL="$glm1m" \

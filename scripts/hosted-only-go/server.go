@@ -177,9 +177,26 @@ func (a *app) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// written to the usage log.
 	plan := a.engageShim(r, r.URL.Path, data)
 
+	// Safeguards answering (safeguards.go, dotfiles#669): Claude Code in
+	// auto mode pairs dangerous-tool-use-2026-09-03 with a `safeguards`
+	// field on every Messages request; with a classifier model configured,
+	// the proxy answers it server-side instead of letting the request go
+	// unanswered (which flips the session to the temporary client
+	// classifier). The field is stripped from the forwarded body; the shim
+	// loop owns its turn end-to-end and cannot host the injection, so those
+	// requests keep today's behavior.
+	var sgctx map[string]any
+	if a.cfg.SafeguardsClassifierModel != "" && isAnthropicPath(r.URL.Path) &&
+		(plan == nil || plan.Mode != "shim") {
+		sgctx = extractSafeguards(data)
+	}
+
 	fallback, reqErr, changed := rewriteRequestMode(a.cfg, r.URL.Path, data, plan)
 	if plan != nil {
 		changed = true // the rewrite (or passthrough) always differs from verbatim
+	}
+	if sgctx != nil {
+		changed = true // the strip above removed the safeguards field
 	}
 	if reqErr != nil {
 		a.writeRequestError(w, r.URL.Path, reqErr)
@@ -548,7 +565,11 @@ func (a *app) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	if stream {
 		if tr != nil {
-			a.streamTranslated(w, resp, tr, r.URL.Path, data, requested, served, started, usedFallback, fallbackReason, r.Header.Get("User-Agent"))
+			a.streamTranslated(w, resp, tr, r.URL.Path, data, sgctx, r.Context(), requested, served, started, usedFallback, fallbackReason, r.Header.Get("User-Agent"))
+			return
+		}
+		if sgctx != nil {
+			a.streamSafeguarded(w, r, resp, r.URL.Path, data, sgctx, requested, served, started, usedFallback, fallbackReason, r.Header.Get("User-Agent"))
 			return
 		}
 		a.streamResponse(w, resp, r.URL.Path, data, requested, served, started, usedFallback, fallbackReason, r.Header.Get("User-Agent"))
@@ -598,6 +619,9 @@ func (a *app) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		respBody = translated
 		headers["content-type"] = "application/json"
+	}
+	if sgctx != nil && resp.StatusCode < 400 {
+		respBody = a.sgInjectNonStream(r.Context(), respBody, data, sgctx)
 	}
 	info := usageFromJSON(respBody)
 	if resp.StatusCode < 400 && readErr == nil {
@@ -884,6 +908,142 @@ func (a *app) rejectModel(w http.ResponseWriter, r *http.Request, data map[strin
 	}
 	a.writeRequestError(w, r.URL.Path, e)
 	a.usage.write(a.event(r, data, requested, model, started, usageInfo{}, false, e.Status, 0, e.Message, false, 0, "", false, 0, false, "", true, "", 0))
+}
+
+// streamSafeguarded is streamResponse with the safeguards protocol answered
+// (safeguards.go): the native SSE stream is split into complete frames that
+// are written through untouched, except the terminal message_delta (the one
+// carrying a stop_reason) and everything after it, which are held while the
+// classifier runs; the held delta gains safeguard_results and the tail then
+// flushes in order. The full in-order event sequence still reaches the
+// client — Claude Code treats a body that ends before message_delta as a
+// dropped connection and re-issues (dotfiles#669).
+func (a *app) streamSafeguarded(w http.ResponseWriter, r *http.Request, resp *http.Response, path string, data map[string]any, sgctx map[string]any, requested, served string, started time.Time, usedFallback bool, fallbackReason string, userAgent string) {
+	contentType := resp.Header.Get("Content-Type")
+	if contentType == "" {
+		contentType = "text/event-stream"
+	}
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Cache-Control", "no-cache")
+	w.WriteHeader(resp.StatusCode)
+	flusher, _ := w.(http.Flusher)
+
+	parser := &sseUsage{}
+	state := newSGStreamState()
+	buf := make([]byte, 32*1024)
+	pending := []byte{}
+	var tail [][]byte // held frames, first = terminal message_delta
+	holding := false
+	var firstChunk int
+	var readErr, writeErr error
+	write := func(frame []byte) bool {
+		if firstChunk == 0 {
+			firstChunk = int(time.Since(started).Milliseconds())
+		}
+		if _, err := w.Write(frame); err != nil {
+			writeErr = err
+			return false
+		}
+		if flusher != nil {
+			flusher.Flush()
+		}
+		return true
+	}
+pump:
+	for {
+		n, err := resp.Body.Read(buf)
+		if n > 0 {
+			pending = append(pending, buf[:n]...)
+			for {
+				idx := bytes.Index(pending, []byte("\n\n"))
+				if idx < 0 {
+					break
+				}
+				frame := append([]byte(nil), pending[:idx+2]...)
+				pending = append(pending[:0], pending[idx+2:]...)
+				parser.feed(frame)
+				obj := frameDataObject(frame)
+				state.observe(obj)
+				if holding {
+					tail = append(tail, append([]byte(nil), frame...))
+					continue
+				}
+				if obj != nil && asString(obj["type"]) == "message_delta" {
+					if delta := asMap(obj["delta"]); delta != nil && asString(delta["stop_reason"]) != "" {
+						holding = true
+						tail = append(tail, append([]byte(nil), frame...))
+						continue
+					}
+				}
+				if !write(frame) {
+					break pump
+				}
+			}
+		}
+		if err != nil {
+			if err != io.EOF {
+				readErr = err
+			}
+			break
+		}
+		if writeErr != nil {
+			break
+		}
+	}
+	if writeErr == nil && holding && len(tail) > 0 {
+		results := a.sgJudgeAndMap(r.Context(), data, sgctx, state.collected())
+		patched := tail[0]
+		if results != nil {
+			patched = sgPatchMessageDeltaFrame(tail[0], results)
+		}
+		if !write(patched) {
+			goto done
+		}
+		for _, frame := range tail[1:] {
+			if !write(frame) {
+				goto done
+			}
+		}
+	} else if writeErr == nil && len(pending) > 0 {
+		// Stream ended mid-frame with no terminal message_delta observed:
+		// flush the remainder verbatim (nothing to patch).
+		write(pending)
+	}
+done:
+	ok := readErr == nil && writeErr == nil
+	status := http.StatusOK
+	errText := ""
+	resetAt, resetSource, retryAfter := int64(0), "", 0
+	if !ok {
+		status = http.StatusBadGateway
+		if writeErr != nil {
+			status = 499
+			errText = "client write failed: " + writeErr.Error()
+		} else {
+			now := time.Now()
+			retryAfter = a.outages.wait(served, now)
+			resetAt, resetSource = now.Add(time.Duration(retryAfter)*time.Second).Unix(), "estimate:stall"
+			errText = fmt.Sprintf("upstream stream interrupted (retry after %ds): %v", retryAfter, readErr)
+			if isAnthropicPath(path) {
+				payload := marshal(map[string]any{
+					"type": "error",
+					"error": map[string]any{
+						"type":    "rate_limit_error",
+						"message": fmt.Sprintf("upstream stream stalled or was cut; retry after %ds", retryAfter),
+					},
+				})
+				if _, werr := fmt.Fprintf(w, "event: error\ndata: %s\n\n", payload); werr == nil {
+					if flusher != nil {
+						flusher.Flush()
+					}
+				}
+			}
+		}
+	}
+	if ok {
+		a.outages.success(served)
+	}
+	a.usage.write(a.buildEvent(path, data, requested, served, started, parser.info, ok, status, 0, errText, !ok && readErr != nil, resetAt, resetSource, false, retryAfter, usedFallback, fallbackReason, true, parser.model, firstChunk, userAgent))
 }
 
 func (a *app) streamResponse(w http.ResponseWriter, resp *http.Response, path string, data map[string]any, requested, served string, started time.Time, usedFallback bool, fallbackReason string, userAgent string) {

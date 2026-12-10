@@ -489,3 +489,49 @@ launcher's Go path end to end: `ensure` start / fresh no-op / stale restart
 with `routes.json` regenerated from the knobs, the `watch` idle restart with
 its pid/log contract, and the Go branch of the zsh stop helper. It exits 0
 with a `skip:` notice when `go` is not installed.
+
+## Safeguards answering (server-side auto mode, dotfiles#669)
+
+Claude Code >= 2.1.278 in auto mode pairs `anthropic-beta:
+dangerous-tool-use-2026-09-03` with a `safeguards` body field on every
+POST /v1/messages and expects `safeguard_results` back; the built-in
+client-side classifier it falls back to retires ~2027-01, after which a
+gateway that cannot answer risks per-action approval prompts (and, since
+CC 2.1.337, headless exit 1). The proxy answers the protocol:
+
+- `HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL` (default: the DeepSeek
+  fallback slot via the hosted-only launcher; empty = feature off,
+  forward verbatim = today's behavior) names the judge. One nested call
+  per tool-call-bearing reply carries the judge prompt (sgSystemPrompt),
+  the classifier_context environment, a 24k-char trimmed transcript, and
+  the whole tool calls. `HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_TIMEOUT_SECONDS`
+  (default 30) bounds it; the knob lives in `_hog_shared`, so the EnMaaS
+  controller forwards it too.
+- Verdicts ride back keyed by tool_use id: non-streaming as a top-level
+  `safeguard_results`; streaming inside the `delta` of the terminal
+  `message_delta` — the native path holds that frame (and the tail after
+  it) until the judge answers; the translated path blocks its emit. A
+  reply with no tool calls answers an empty verdict set with no judge
+  call. Fail-closed, copied from LiteLLM: judge timeout/garbage/5xx map
+  to `unavailable/<reason>`, never a guessed `not_flagged`, never a 5xx
+  on the agent's turn; a truncated streamed tool call is never sent to
+  the judge; an unservable judge id behaves as feature-off (no
+  injection).
+- The `safeguards` field is stripped from the forwarded body; the web-search
+  shim loop cannot host the injection, so shim turns keep today's
+  behavior (knob unaffected).
+- Client flip: `_claude_endpoint_guard` honors
+  `CLAUDE_PROVIDER_AUTO_MODE_SERVER=1`; the hosted-only launcher exports
+  it (and the knob) when the judge is set, and its `--settings` pin sets
+  `CLAUDE_CODE_AUTO_MODE_SERVER` accordingly. Rollback: set
+  `HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL=none`. Acceptance: a
+  tool-call turn against the flavor, then `/status` shows
+  **Auto mode server: Enabled**; the usage log carries `role:
+  safeguards` rows.
+- Usage log: the judge sub-call is its own event (role `safeguards`,
+  requested = the judge knob, session inherited from the trigger request).
+
+Tests: `go test -run Safeguards` (13 cases incl. both streaming shapes,
+fail-closed matrix, strip, off/un servable); knob flow in
+`tests/go-proxy-knob-parity.zsh`; guard/marker in
+`tests/claude-auto-mode-server.zsh`.

@@ -104,7 +104,14 @@ _claude_copilot_unset_env() {
 # the T3 capture bridge and the openshell invoke; a non-zero inherited value
 # is overridden on purpose.
 _claude_endpoint_guard() {
-    [[ -n "${ANTHROPIC_BASE_URL-}" || -n "${ANTHROPIC_VERTEX_BASE_URL-}" ]] && export CLAUDE_CODE_AUTO_MODE_SERVER=0
+    # A provider whose gateway answers the safeguards protocol server-side
+    # (hosted-only-go with HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL set) exports
+    # CLAUDE_PROVIDER_AUTO_MODE_SERVER=1 before invoking: sessions then ASK for
+    # server-side auto-mode review instead of pinning the client classifier
+    # (which retires ~2027-01, dotfiles#669). Unmarked endpoints keep the 0.
+    if [[ -n "${ANTHROPIC_BASE_URL-}" || -n "${ANTHROPIC_VERTEX_BASE_URL-}" ]]         && [[ -z "${CLAUDE_PROVIDER_AUTO_MODE_SERVER-}" ]]; then
+        export CLAUDE_CODE_AUTO_MODE_SERVER=0
+    fi
     return 0
 }
 
