@@ -584,3 +584,52 @@ func TestSafeguardsNoneNormalizesOff(t *testing.T) {
 		t.Fatal("none must behave as feature-off: no injection")
 	}
 }
+
+// A max_tokens-cut tool call whose block still closes AND whose partial JSON
+// happens to parse must stay truncated: markMaxTokens sets the flag and the
+// collected() recompute must not clobber it (GHAS review, dotfiles#670).
+func TestSafeguardsStreamingMaxTokensClosedBlockStaysTruncated(t *testing.T) {
+	sse := "event: message_start\n" +
+		"data: {\"type\":\"message_start\",\"message\":{\"model\":\"glm\"}}\n\n" +
+		"event: content_block_start\n" +
+		"data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"Bash\",\"input\":{}}}\n\n" +
+		"event: content_block_delta\n" +
+		"data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"command\\\":\\\"ls \\\"}\"}}\n\n" +
+		"event: content_block_stop\n" +
+		"data: {\"type\":\"content_block_stop\",\"index\":0}\n\n" +
+		"event: message_delta\n" +
+		"data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"max_tokens\"}}\n\n" +
+		"event: message_stop\n" +
+		"data: {\"type\":\"message_stop\"}\n\n"
+	h := sgHarnessNew(t, sgGoodJudgeReply)
+	h.mainSSE = sse
+	rec := sgPost(t, h, `{"model":"glm","max_tokens":16,"stream":true,`+
+		`"messages":[{"role":"user","content":"x"}],`+
+		`"safeguards":[{"type":"dangerous_tool_use","classifier_context":{"v":1}}]}`)
+	if rec.Code != 200 {
+		t.Fatalf("status %d", rec.Code)
+	}
+	for _, line := range strings.Split(rec.Body.String(), "\n") {
+		if !strings.HasPrefix(line, "data: {") {
+			continue
+		}
+		var obj map[string]any
+		if json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &obj) != nil {
+			continue
+		}
+		if asString(obj["type"]) == "message_delta" {
+			if results := asList(asMap(obj["delta"])["safeguard_results"]); len(results) > 0 {
+				v := asMap(asMap(asMap(results[0])["status"])["tool_uses"])["toolu_1"]
+				vm := asMap(v)
+				if asString(vm["type"]) != "unavailable" || asString(vm["reason"]) != "truncated" {
+					t.Fatalf("closed-block parseable truncation must stay unavailable/truncated: %v", v)
+				}
+				if h.calls["judge"] != 0 {
+					t.Fatal("a max_tokens-cut call must never be sent to the judge")
+				}
+				return
+			}
+		}
+	}
+	t.Fatalf("no injected results:\n%s", rec.Body.String())
+}

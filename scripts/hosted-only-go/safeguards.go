@@ -223,7 +223,11 @@ func (s *sgStreamState) collected() []*sgCall {
 		if call == nil || call.ID == "" {
 			continue
 		}
-		call.broken = call.open || (call.Partial != "" && !json.Valid([]byte(call.Partial)))
+		// Sticky: a flag set by markMaxTokens must survive the recompute —
+		// a close-framed block whose partial JSON happens to parse was still
+		// cut off, and the recompute alone would judge it complete.
+		call.broken = call.broken || call.open ||
+			(call.Partial != "" && !json.Valid([]byte(call.Partial)))
 		out = append(out, call)
 	}
 	return out

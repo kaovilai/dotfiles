@@ -72,7 +72,7 @@ _claude_hosted_launch() (
     _hosted_only_proxy_vars claude
     local safeguards="${HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL:-$_hop_deepseek}"
     case "$safeguards" in
-        (none) safeguards="" ;;
+        (none|off) safeguards="" ;;  # mirror sgNormOff's full off-value set
         (glm) safeguards="$_hop_glm" ;;
         (deepseek) safeguards="$_hop_deepseek" ;;
         (*\[1m\]) safeguards="${safeguards%\[1m\]}" ;;

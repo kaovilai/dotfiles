@@ -36,6 +36,12 @@ func (a *app) streamTranslated(w http.ResponseWriter, resp *http.Response, tr tr
 				sgState.observe(obj)
 			}
 			if event == "message_delta" {
+				// The truncation invariant needs the terminal stop_reason here
+				// too: chat/Responses translators close every block before
+				// this event, so `open` alone never marks a max_tokens cut.
+				if obj, derr := decodeObject(payload); derr == nil {
+					sgState.markMaxTokens(asString(asMap(obj["delta"])["stop_reason"]))
+				}
 				if results := a.sgJudgeAndMap(parent, data, sgctx, sgState.collected()); results != nil {
 					payload = sgPatchMessageDeltaPayload(payload, results)
 				}
