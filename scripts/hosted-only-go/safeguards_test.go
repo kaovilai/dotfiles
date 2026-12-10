@@ -927,19 +927,48 @@ func TestSafeguardsNoDelimiterBodyBounded(t *testing.T) {
 		t.Fatalf("a capped frame must terminate via the stream-error path:\n%.200s", rec.Body.String())
 	}
 	// The unterminated frame is DISCARDED, not flushed in front of the error
-	// event: every parseable event in the body is well-formed SSE, and none
-	// of the delimiter-less garbage (megabytes of 'x') reaches the client
-	// (CodeRabbit follow-up, dotfiles#670).
+	// event: none of the delimiter-less garbage reaches the client, and the
+	// ONLY parseable event is an error frame whose payload carries
+	// error.type = rate_limit_error (CodeRabbit follow-up, dotfiles#670:
+	// parse the events, don't substring-match).
 	if strings.Contains(rec.Body.String(), "xxxx") {
-		t.Fatalf("cap-break garbage must be discarded, not flushed:\nbody starts %.120s, len %d", rec.Body.String()[:0], rec.Body.Len())
+		t.Fatalf("cap-break garbage must be discarded, not flushed")
 	}
+	sawRateLimitError := false
 	for _, chunk := range strings.Split(rec.Body.String(), "\n\n") {
-		if strings.TrimSpace(chunk) == "" {
+		chunk = strings.TrimSpace(chunk)
+		if chunk == "" {
 			continue
 		}
-		if !strings.Contains(chunk, "event:") || !strings.Contains(chunk, "data:") {
+		var eventName, dataJSON string
+		for _, line := range strings.Split(chunk, "\n") {
+			line = strings.TrimSpace(line)
+			switch {
+			case strings.HasPrefix(line, "event:"):
+				eventName = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
+			case strings.HasPrefix(line, "data:"):
+				dataJSON = strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+			}
+		}
+		if eventName == "" || dataJSON == "" {
 			t.Fatalf("non-SSE chunk in cap-break response: %.120q", chunk)
 		}
+		var payload map[string]any
+		if err := json.Unmarshal([]byte(dataJSON), &payload); err != nil {
+			t.Fatalf("unparseable data payload in cap-break response: %.120q", dataJSON)
+		}
+		if eve := asMap(payload["error"]); eve != nil {
+			if asString(payload["type"]) == "error" && asString(eve["type"]) == "rate_limit_error" {
+				sawRateLimitError = true
+			} else {
+				t.Fatalf("unexpected error shape: %s", dataJSON)
+			}
+		} else if payload["error"] != nil {
+			t.Fatalf("unexpected error payload: %s", dataJSON)
+		}
+	}
+	if !sawRateLimitError {
+		t.Fatal("cap-break response must carry a parsed SSE error event with error.type rate_limit_error")
 	}
 }
 
