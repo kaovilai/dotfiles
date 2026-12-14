@@ -257,9 +257,15 @@ _hosted_only_proxy_vars() {
 # A pin of a retired id (or a claude-* alias) is still a real request: the proxy
 # serves aliases from the primary slot, so callers that need an id the upstream
 # catalog actually lists (Codex's generated catalog carries only the two slots)
-# map it onto the primary.
+# map it onto the primary. Short names resolve to their slots too (same mapping
+# as _hosted_only_safeguards_judge): glm -> primary, deepseek|inkling -> fallback,
+# so a short-name pin works through every selector, not just the judge resolver.
 _hop_slot_model() {
     local want="$1" alias
+    case "$want" in
+        (glm) print -r -- "$_hop_glm"; return ;;
+        (deepseek|inkling) print -r -- "$_hop_deepseek"; return ;;
+    esac
     for alias in ${(s:,:)_hop_aliases}; do
         [[ -n "$alias" && "$want" == "$alias" ]] && { print -r -- "$_hop_glm"; return }
     done

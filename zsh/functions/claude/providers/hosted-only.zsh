@@ -42,7 +42,7 @@
 # always reasons before answering and the gateway emits malformed JSON for its
 # thinking blocks). HOSTED_ONLY_SUBAGENT_MODEL (subagents, forced; workflow
 # subagents too) defaults the PRIMARY slot (GLM 5.3, the stronger agentic
-# coder). Values: glm, deepseek, or an id.
+# coder). Values: glm, deepseek, inkling, or an id.
 # HOSTED_ONLY_CLIENT_MAX_RETRIES (default 3) sets CLAUDE_CODE_MAX_RETRIES (Claude
 # Code default 10) — bounds retries of real 5xx errors. Rate-limit and outage
 # answers arrive as 429 + retry-after: with CLAUDE_CODE_RETRY_WATCHDOG=1 (set
@@ -205,12 +205,13 @@ _claude_hosted_launch() (
     _claude_invoke --settings "$settings" "$@"
 )
 
-# _claude_hosted_ref <glm|deepseek|id> <glm-id> <deepseek-id>: knob value ->
-# "[1m]" model ref (short names glm / deepseek accepted).
+# _claude_hosted_ref <glm|deepseek|inkling|id> <glm-id> <deepseek-id>: knob value ->
+# "[1m]" model ref (short names glm / deepseek / inkling accepted; deepseek and
+# inkling both name the fallback slot).
 _claude_hosted_ref() {
     case "$1" in
         glm) print -r -- "${2}[1m]" ;;
-        deepseek) print -r -- "${3}[1m]" ;;
+        (deepseek|inkling)) print -r -- "${3}[1m]" ;;
         *\[1m\]) print -r -- "$1" ;;
         *) print -r -- "${1}[1m]" ;;
     esac

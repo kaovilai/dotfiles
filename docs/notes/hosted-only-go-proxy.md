@@ -499,8 +499,8 @@ client-side classifier it falls back to retires ~2027-01, after which a
 gateway that cannot answer risks per-action approval prompts (and, since
 CC 2.1.337, headless exit 1). The proxy answers the protocol:
 
-- `HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL` (default: the fallback slot (Inkling 2 Small
-  fallback slot via the hosted-only launcher; empty = feature off,
+- `HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL` (default: the fallback slot, Inkling 2
+  Small, via the hosted-only launcher; empty = feature off,
   forward verbatim = today's behavior) names the judge. One nested call
   per tool-call-bearing reply carries the judge prompt (sgSystemPrompt),
   the classifier_context environment, a 24k-char trimmed transcript, and

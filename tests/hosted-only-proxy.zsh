@@ -125,6 +125,11 @@ _hosted_only_proxy_vars codex   # the probe ran in subshells: restore the parent
 [[ "$(_hop_slot_model rits/meta-models/Muse-Spark-Open-816B-A42B-NVFP4)" == "$_hop_glm" ]] || fail "legacy pin not mapped to the primary slot: $(_hop_slot_model rits/meta-models/Muse-Spark-Open-816B-A42B-NVFP4)"
 [[ "$(_hop_slot_model claude-sonnet-5-5)" == "$_hop_glm" ]] || fail "claude alias pin not mapped to the primary slot"
 [[ "$(_hop_slot_model "$_hop_deepseek")" == "$_hop_deepseek" ]] || fail "a slot id must pass through unchanged: $(_hop_slot_model "$_hop_deepseek")"
+# Short names resolve to their slots through every selector (same mapping as
+# the safeguards judge resolver), not just there (Copilot review, dotfiles#671)
+[[ "$(_hop_slot_model glm)" == "$_hop_glm" ]] || fail "glm short name must resolve to the primary slot"
+[[ "$(_hop_slot_model deepseek)" == "$_hop_deepseek" ]] || fail "deepseek short name must resolve to the fallback slot"
+[[ "$(_hop_slot_model inkling)" == "$_hop_deepseek" ]] || fail "inkling short name must resolve to the fallback slot"
 HOSTED_ONLY_REQUEST_TIMEOUT=99 _hosted_only_proxy_vars claude
 [[ "$_hop_request_timeout" == 99 ]] || fail "HOSTED_ONLY_REQUEST_TIMEOUT not read: $_hop_request_timeout"
 _hosted_only_proxy_vars codex
@@ -208,6 +213,10 @@ for fn in claude-hosted-only claude-glm-hybrid claude-glm-only claude-hosted-onl
     (( $+functions[$fn] )) || fail "missing function $fn"
 done
 [[ "$(whence -f claude-glm-hybrid)" == *claude-hosted-only* ]] || fail "claude-glm-hybrid is not an alias of claude-hosted-only"
+# Short names resolve through the launcher's ref builder too (Copilot review, dotfiles#671)
+[[ "$(_claude_hosted_ref inkling "$_hop_glm" "$_hop_deepseek")" == "${_hop_deepseek}[1m]" ]] || fail "inkling short name must resolve in _claude_hosted_ref"
+[[ "$(_claude_hosted_ref deepseek "$_hop_glm" "$_hop_deepseek")" == "${_hop_deepseek}[1m]" ]] || fail "deepseek short name must resolve in _claude_hosted_ref"
+[[ "$(_claude_hosted_ref glm "$_hop_glm" "$_hop_deepseek")" == "${_hop_glm}[1m]" ]] || fail "glm short name must resolve in _claude_hosted_ref"
 
 # Claude launcher: CLAUDE_CODE_MAX_RETRIES in settings env (default 3, knob override)
 _hosted_only_proxy_ensure() { _hosted_only_proxy_vars "$1"; }
