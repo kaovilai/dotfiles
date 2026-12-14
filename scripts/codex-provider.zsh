@@ -19,11 +19,12 @@
 # claude-enmaas uses (default 127.0.0.1:4146, CLAUDE_ENMAAS_PROXY_PORT; started on
 # demand by _claude_enmaas_codex_proxy, zsh/functions/claude/providers/enmaas.zsh,
 # which also documents its hooks). GPT/Gemini ids pass through as on the direct
-# route; GLM and DeepSeek get the vLLM workarounds (grammar strip for apply_patch,
-# empty developer item filter, thinking default, hosted web_search dropped, GLM
-# image -> DeepSeek, 429 reset rewrite incl. x-codex-* headers). The launcher
-# generates a Codex model catalog = the bundled one + GLM (text) + DeepSeek
-# (text+image) entries (tool_mode direct, no search tool), regenerated when the
+# route; GLM and the fallback slot get the vLLM workarounds (grammar strip for
+# apply_patch, empty developer item filter, thinking default, hosted web_search
+# dropped, GLM image -> fallback, 429 reset rewrite incl. x-codex-* headers).
+# The launcher generates a Codex model catalog = the bundled one + GLM (text) +
+# the fallback slot (text+image) entries (tool_mode direct, no search tool),
+# regenerated when the
 # Codex version or shape changes, and wires provider `enmaas` to the proxy with
 # `-c` overrides right after the session subcommand. T3's launchArgs (the old
 # direct-to-gateway provider keys) are filtered where they collide, everything
@@ -32,19 +33,20 @@
 # key. CODEX_ENMAAS_DIRECT=1 skips the proxy (old behavior: the caller's
 # launchArgs talk to the gateway directly). A running proxy whose routes, hooks
 # or key differ is never restarted under live sessions: stop it with
-# claude-enmaas-kill. CODEX_ENMAAS_REVIEW_MODEL (default the DeepSeek id) is the
-# auto_review model of the GLM/DeepSeek catalog entries.
+# claude-enmaas-kill. CODEX_ENMAAS_REVIEW_MODEL (default the fallback id) is the
+# auto_review model of the GLM/fallback catalog entries.
 #
 # hosted-only: EnMaaS-hosted free models for everything, auto-review included
 # (the retired "glm-hybrid" mode gave GLM an OpenAI reviewer; the fallback slot
-# now does that job). Models: GLM 5.3 (primary, text-only) and DeepSeek V4.1
-# Flash (multimodal, fallback + vision target; the 2026-11-14 swap and its
-# 11-16 revert moved only these ids), both 1M
+# now does that job). Models: GLM 5.3 (primary, text-only) and Inkling 2 Small
+# (multimodal, fallback + vision target since the 2026-12-15 DeepSeek
+# retirement; the 2026-11-14 swap and its 11-16 revert moved only these ids),
+# both 1M
 # context, both served by the shared :4148 proxy (#599 merge: one
 # route table), openai-dialect groups suffixed #openai, chosen by the pre-call hook;
 # the catalog and wiring below keep the bare ids). Codex's guardian reuses the
 # main model's provider with only the model swapped, so the reviewer
-# (HOSTED_ONLY_REVIEW_MODEL, default the fallback slot, DeepSeek) must be a model the proxy routes
+# (HOSTED_ONLY_REVIEW_MODEL, default the fallback slot) must be a model the proxy routes
 # too. Main model: HOSTED_ONLY_MODEL (default the primary slot, GLM 5.3; the
 # slots keep their old names, see zsh/functions/claude/providers/
 # hosted-only.zsh). Proxy
@@ -128,11 +130,10 @@ if [[ "$backend" == enmaas ]]; then
     typeset catalog="$catalog_dir/models.json" version shape
     mkdir -p "$catalog_dir" && chmod 700 "$catalog_dir" || exit 1
     version=$("$native" --version 2>/dev/null) || version=unknown
-    # shape2 (2026-11-14): the shape must change when entry CONTENT changes,
-    # not just the ids — a catalog generated between the pair-swap revision
-    # that mislabeled the EnMaaS entries and its revert carried the same
-    # shape1 inputs, so it would never have regenerated.
-    shape="$version|shape2|$glm_id|$ds_id|$review|$shim"
+    # shape3 (2026-12-15): shape must change when entry CONTENT changes — the
+    # fallback slot moved from DeepSeek V4.1 Flash to Inkling 2 Small, and a
+    # shape2 catalog would keep the stale label after the ids changed.
+    shape="$version|shape3|$glm_id|$ds_id|$review|$shim"
     if [[ ! -s "$catalog" || "$(<"$catalog.version" 2>/dev/null)" != "$shape" ]]; then
         "$native" debug models --bundled 2>/dev/null | jq --arg glm "$glm_id" --arg ds "$ds_id" --arg review "$review" \
             --argjson shim "$shim" '
@@ -143,7 +144,7 @@ if [[ "$backend" == enmaas ]]; then
             {models: ([.models[] | select(.slug != $glm and .slug != $ds)] + [
                 ($base | hosted | .slug = $glm | .display_name = "GLM 5.3" | .priority = 13
                     | .input_modalities = ["text"] | .context_window = 1048576 | .max_context_window = 1048576),
-                ($base | hosted | .slug = $ds | .display_name = "DeepSeek V4.1 Flash" | .priority = 14
+                ($base | hosted | .slug = $ds | .display_name = "Inkling 2 Small" | .priority = 14
                     | .input_modalities = ["text", "image"] | .context_window = 1048576 | .max_context_window = 1048576)])}' \
             > "$catalog.tmp" && mv -f "$catalog.tmp" "$catalog" && print -r -- "$shape" >| "$catalog.version" || {
             rm -f "$catalog.tmp"
@@ -220,9 +221,9 @@ export HOSTED_ONLY_PROXY_TOKEN="$_hop_token"
 
 # hosted-only: catalog from the bundled one, keyed on Codex version + shape.
 # Fallback slot: the shared lib's _hop_deepseek, else its knob/default — the
-# last resort must match the lib's default (DeepSeek V4.1 Flash), not the
-# swapped-pair one, or a taken chain would target an id the proxy no longer routes.
-typeset ds="${_hop_deepseek:-${HOSTED_ONLY_DEEPSEEK_MODEL:-${GLM_HYBRID_DEEPSEEK_MODEL:-rits/deepseek-ai/DeepSeek-V4.1-Flash-1017}}}"
+# last resort must match the lib's default (Inkling 2 Small since
+# 2026-12-15), or a taken chain would target an id the proxy no longer routes.
+typeset ds="${_hop_deepseek:-${HOSTED_ONLY_DEEPSEEK_MODEL:-${GLM_HYBRID_DEEPSEEK_MODEL:-rits/thinkingmachines/Inkling-2-Small}}}"
 # A pin made before the pair swap names a retired id (or a claude-* alias) that
 # the proxy still routes from the primary slot; the generated catalog below only
 # carries the two slots, so map such pins onto the primary instead of failing.

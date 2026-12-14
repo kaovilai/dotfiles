@@ -1355,6 +1355,20 @@ muse_alias = {"requested": "rits/meta-models/Muse-Spark-Open-816B-A42B-NVFP4", "
 assert mod.reroute_kind(ev(mod.PAIR_REVERT_T + 60, **muse_alias)) == "alias"
 assert mod.reroute_kind(ev(mod.PAIR_REVERT_T - 60, **muse_alias)) == "vision"
 assert mod.reroute_kind(ev(mod.PAIR_REVERT_T + 60, port="4146", **muse_alias)) == "vision"
+# the retired DeepSeek id is an alias of the GLM primary on hosted-only ports
+# after the 2026-12-15 retirement; before it DeepSeek was a served slot (the
+# fallback), so the same move was the vision reroute — same shape as Muse
+ds_alias = {"requested": "rits/deepseek-ai/DeepSeek-V4.1-Flash-1017", "served": "rits/zai-org/glm-5-3"}
+assert mod.reroute_kind(ev(mod.PAIR_DEEPSEEK_RETIRE_T + 60, **ds_alias)) == "alias"
+assert mod.reroute_kind(ev(mod.PAIR_DEEPSEEK_RETIRE_T - 60, **ds_alias)) == "vision"
+assert mod.reroute_kind(ev(mod.PAIR_DEEPSEEK_RETIRE_T + 60, port="4146", **ds_alias)) == "vision"
+# the new pair's own vision reroute: GLM -> Inkling on the hosted-only ports
+glm_inkling = {"requested": "rits/zai-org/glm-5-3", "served": "rits/thinkingmachines/Inkling-2-Small"}
+assert mod.reroute_kind(ev(mod.PAIR_DEEPSEEK_RETIRE_T + 60, **glm_inkling)) == "vision"
+# a stored DeepSeek session whose alias resolution carries an image moves on to
+# the fallback slot and reports vision, not alias
+ds_inkling = {"requested": "rits/deepseek-ai/DeepSeek-V4.1-Flash-1017", "served": "rits/thinkingmachines/Inkling-2-Small"}
+assert mod.reroute_kind(ev(mod.PAIR_DEEPSEEK_RETIRE_T + 60, **ds_inkling)) == "vision"
 
 # eid identity: `start` (ms precision, both writers emit it) separates same-second requests;
 # a transcript message `id` is the identity and must not depend on token counts (usage grows while streaming)

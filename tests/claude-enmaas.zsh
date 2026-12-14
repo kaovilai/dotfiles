@@ -160,9 +160,9 @@ assert m['o3-mini']['model']=='openai/responses/o3-mini'
 assert not any(i in m for i in ('gpt-realtime','gpt-image-1','text-embedding-3-small','gpt-5-mini-2025-08-07'))
 assert m['native-claude']['model']=='anthropic/native-claude'
 assert m['*']['model']=='openai/*'
-glm='rits/zai-org/glm-5-3'; ds='rits/deepseek-ai/DeepSeek-V4.1-Flash-1017'
+glm='rits/zai-org/glm-5-3'; ds='rits/thinkingmachines/Inkling-2-Small'  # fallback slot since 2026-12-15
 assert m[glm]['model']=='anthropic/'+glm and m[glm]['api_base']==root
-assert m[ds]['model']=='anthropic/'+ds and m[ds]['api_base']==root, 'DeepSeek must use the Messages dialect at the gateway root'
+assert m[ds]['model']=='anthropic/'+ds and m[ds]['api_base']==root, 'the fallback slot must use the Messages dialect at the gateway root'
 # Responses passthrough siblings for Codex: same upstream id, /v1, no anthropic bridge
 for hosted in (glm, ds):
     assert m[hosted+'#responses']['model']=='openai/'+hosted and m[hosted+'#responses']['api_base']==root+'/v1'
@@ -179,7 +179,7 @@ assert settings['env']['CLAUDE_CODE_AUTO_COMPACT_WINDOW']=='908000', settings['e
 assert settings['modelSettings']=={glm:{'effortLevel':'high'}, ds:{'effortLevel':'medium'}}, settings['modelSettings']
 opts=settings['modelPicker']['options']; ids=[r['model'] for r in opts]; assert ids.count('ambiguous')==1
 assert any('GLM 5.3' in row['label'] for row in opts)
-assert any(row['model']==ds and 'DeepSeek' in row['label'] for row in opts)
+assert any(row['model']==ds and 'Inkling' in row['label'] for row in opts)
 assert any(row['label'].startswith('Claude Sonnet 4.6') for row in opts if row['model']=='claude-sonnet-4-6')
 assert any(row['label'].startswith('GPT-6.1 Sol') for row in opts if row['model']=='gpt-6.1-sol')
 assert '_claude-enmaas-ready-' not in json.dumps(opts)
@@ -374,7 +374,7 @@ _claude_enmaas_assert 'explicit vision fallback model is routed' test "$(jq -r '
 (
     _claude_enmaas_hook_env
     [[ "$CLAUDE_ENMAAS_GO_SRC" == "$repo/scripts/hosted-only-go" ]] || exit 1
-    [[ "$ENMAAS_RESPONSES_ROUTES" == "rits/zai-org/glm-5-3,rits/deepseek-ai/DeepSeek-V4.1-Flash-1017" ]] || exit 2
+    [[ "$ENMAAS_RESPONSES_ROUTES" == "rits/zai-org/glm-5-3,rits/thinkingmachines/Inkling-2-Small" ]] || exit 2
 ) || fail "hook env does not export the Go source dir and routes"
 
 # Exercise the actual emitted controller functions with patched sockets,

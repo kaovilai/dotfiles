@@ -60,7 +60,10 @@ source "${_CLAUDE_ENMAAS_SCRIPTS}/hosted-only-proxy.zsh"
 # knobs and defaults as the hooks read.
 _claude_enmaas_glm_id() { print -r -- "${HOSTED_ONLY_GLM_MODEL:-${GLM_HYBRID_MODEL:-rits/zai-org/glm-5-3}}"; }
 _claude_enmaas_deepseek_id() {
-    print -r -- "${HOSTED_ONLY_DEEPSEEK_MODEL:-${GLM_HYBRID_DEEPSEEK_MODEL:-rits/deepseek-ai/DeepSeek-V4.1-Flash-1017}}"
+    # Must stay the same chain as _hosted_only_safeguards_judge's ds (judge
+    # default and routes move together; dotfiles#670 review). Inkling since
+    # 2026-12-15: DeepSeek V4.1 Flash left the gateway's hosted catalog.
+    print -r -- "${HOSTED_ONLY_DEEPSEEK_MODEL:-${GLM_HYBRID_DEEPSEEK_MODEL:-rits/thinkingmachines/Inkling-2-Small}}"
 }
 
 # Exports what the proxy controller needs: the Go source dir (its hash is the
@@ -398,13 +401,14 @@ claude-enmaas() (
     esac
 
     # The hosted vLLM models have an explicit Anthropic mapping: GLM 5.3
-    # (text-only; documented context 262144, output 65536) and DeepSeek V4.1
-    # Flash (1M context, vision). These are model metadata, not verified
-    # gateway transport limits or global Claude settings.
+    # (text-only; documented context 262144, output 65536) and the fallback
+    # slot (Inkling 2 Small since 2026-12-15; 1M context, vision). These are
+    # model metadata, not verified gateway transport limits or global Claude
+    # settings.
     local glm ds
     glm=$(_claude_enmaas_glm_id) ds=$(_claude_enmaas_deepseek_id)
     # GLM is text-only; the Go proxy moves requests carrying an image to
-    # DeepSeek. The vision-fallback knob only adds the model's route now.
+    # the fallback slot. The vision-fallback knob only adds the model's route now.
     local vision_fallback="${CLAUDE_ENMAAS_VISION_FALLBACK_MODEL-}"
     local -a ids pairs reply
     ids=("${(@f)$(jq -r '.data[].id' <<< "$models")}" "$selected" "$opus" "$sonnet" "$haiku" "$fable" "$glm" "$ds" "$vision_fallback")
@@ -433,14 +437,14 @@ claude-enmaas() (
         id="${(P)role}"
         label=$(jq -r --arg id "$id" '[.data[] | select(.id == $id) | .display_name // .id] | first // empty' <<< "$models")
         [[ "$id" == "$glm" ]] && label='GLM 5.3 (text-only recipe)'
-        [[ "$id" == "$ds" ]] && label='DeepSeek V4.1 Flash (1M, vision)'
+        [[ "$id" == "$ds" ]] && label='Inkling 2 Small (1M, vision)'
         label="${label//|/ }"
         pairs+=("${role}=${id}|${label}")
     done
     for id in "${ids[@]}"; do
         label=$(jq -r --arg id "$id" '[.data[] | select(.id == $id) | .display_name // .id] | first // empty' <<< "$models")
         [[ "$id" == "$glm" ]] && label='GLM 5.3 (text-only recipe)'
-        [[ "$id" == "$ds" ]] && label='DeepSeek V4.1 Flash (1M, vision)'
+        [[ "$id" == "$ds" ]] && label='Inkling 2 Small (1M, vision)'
         # The shared picker uses a pipe separator; never allow a label to inject it.
         label="${label//|/ }"
         pairs+=("=${id}|${label}")

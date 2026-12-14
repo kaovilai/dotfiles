@@ -133,7 +133,7 @@ always produced). The Go proxy reads that file as its route table instead of
 inventing a second format:
 
 - `anthropic/<id>` → `/v1/messages` at the gateway root (Claude Code, GLM,
-  DeepSeek on the Messages dialect).
+  the fallback slot on the Messages dialect).
 - `openai/<id>` → `/v1/chat/completions`, or `/v1/responses` when the client
   uses the Responses endpoint.
 - `openai/responses/<id>` → Responses dialect.
@@ -156,7 +156,7 @@ gateway name over DoH itself.
 - **Auth:** the local token via `x-api-key` or `Authorization: Bearer`; the
   upstream key never reaches the client.
 - **Request rewrites** for `rits/` models and GLM aliases: alias → GLM id,
-  image-in-history → DeepSeek, grammar strip, hosted `web_search` removed plus
+  image-in-history → the fallback slot, grammar strip, hosted `web_search` removed plus
   the in-band note (every `rits/` id, so a new pair member needs no change here —
   whatever `HOSTED_ONLY_SEARCH_SHIM` decides applies to all of them),
   `thinking: disabled` on Messages requests that send none, empty developer
@@ -266,7 +266,7 @@ shared directory could lose a file that happens to match), the **stale-image
 window prune** (`HOSTED_ONLY_IMAGE_WINDOW_TURNS`, default 6, 0 off —
 images outside the trailing N human turns of the history are replaced by the
 same path note even under the size budget, because Claude Code resends the
-whole history every turn and any surviving image keeps forcing the GLM→DeepSeek
+whole history every turn and any surviving image keeps forcing the GLM→fallback
 vision reroute for the rest of the session; a turn starts at a user message
 that is not a tool-result carrier, so an active agentic task keeps its images
 for its whole turn however many tool rounds it runs, and the prune is gated to
@@ -499,7 +499,7 @@ client-side classifier it falls back to retires ~2027-01, after which a
 gateway that cannot answer risks per-action approval prompts (and, since
 CC 2.1.337, headless exit 1). The proxy answers the protocol:
 
-- `HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL` (default: the DeepSeek
+- `HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL` (default: the fallback slot (Inkling 2 Small
   fallback slot via the hosted-only launcher; empty = feature off,
   forward verbatim = today's behavior) names the judge. One nested call
   per tool-call-bearing reply carries the judge prompt (sgSystemPrompt),
