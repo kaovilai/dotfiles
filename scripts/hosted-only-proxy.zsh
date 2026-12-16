@@ -257,10 +257,16 @@ _hosted_only_proxy_vars() {
     # instead of failing: unpinned, the slots follow the GLM + Inkling
     # defaults.
     local retire_knob="${HOSTED_ONLY_DEEPSEEK_MODEL+HOSTED_ONLY_DEEPSEEK_MODEL}${GLM_HYBRID_DEEPSEEK_MODEL+ GLM_HYBRID_DEEPSEEK_MODEL}"
+    [[ -n "$retire_knob" ]] || retire_knob=HOSTED_ONLY_DEEPSEEK_MODEL
     if [[ "$_hop_deepseek" == rits/deepseek-ai/DeepSeek-V4.1-Flash-1017 ]]; then
         print -ru2 -- "hosted-only: the fallback slot is pinned to rits/deepseek-ai/DeepSeek-V4.1-Flash-1017, which the gateway's hosted catalog has dropped (docs first; it still answers today) — unset ${retire_knob# } to follow the default (Inkling 2 Small) before it starts failing."
     fi
-    local retire_glm_knob="${HOSTED_ONLY_GLM_MODEL+HOSTED_ONLY_GLM_MODEL}${GLM_HYBRID_MODEL+ GLM_HYBRID_MODEL}"
+    # _hosted_only_knob reads BOTH legacy spellings for the primary
+    # (GLM_HYBRID_MODEL as its default carrier, GLM_HYBRID_GLM_MODEL as its
+    # legacy-name fallback), so the recovery text names whichever is set;
+    # the :- fallback covers a value inherited some other way.
+    local retire_glm_knob="${HOSTED_ONLY_GLM_MODEL+HOSTED_ONLY_GLM_MODEL}${GLM_HYBRID_MODEL+ GLM_HYBRID_MODEL}${GLM_HYBRID_GLM_MODEL+ GLM_HYBRID_GLM_MODEL}"
+    [[ -n "$retire_glm_knob" ]] || retire_glm_knob=HOSTED_ONLY_GLM_MODEL
     if [[ "$_hop_glm" == rits/deepseek-ai/DeepSeek-V4.1-Flash-1017 ]]; then
         print -ru2 -- "hosted-only: the primary slot is pinned to rits/deepseek-ai/DeepSeek-V4.1-Flash-1017, which the gateway's hosted catalog has dropped (docs first; it still answers today) — unset ${retire_glm_knob# } to follow the default (GLM 5.3) before it starts failing."
     fi
