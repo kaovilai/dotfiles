@@ -407,6 +407,12 @@ claude-enmaas() (
     # settings.
     local glm ds
     glm=$(_claude_enmaas_glm_id) ds=$(_claude_enmaas_deepseek_id)
+    # Labels follow the CONFIGURED ids (hosted-only-review, dotfiles#671): a
+    # pinned slot must not wear the default's name; non-default ids label with
+    # their bare tail, same rule as the Codex catalogs.
+    local glm_label="GLM 5.3 (text-only recipe)" ds_label="Inkling 2 Small (1M, vision)"
+    [[ "$glm" != rits/zai-org/glm-5-3 ]] && glm_label="${glm##*/}"
+    [[ "$ds" != rits/thinkingmachines/Inkling-2-Small ]] && ds_label="${ds##*/} (1M, vision)"
     # GLM is text-only; the Go proxy moves requests carrying an image to
     # the fallback slot. The vision-fallback knob only adds the model's route now.
     local vision_fallback="${CLAUDE_ENMAAS_VISION_FALLBACK_MODEL-}"
@@ -436,15 +442,15 @@ claude-enmaas() (
     for role in fable opus sonnet haiku; do
         id="${(P)role}"
         label=$(jq -r --arg id "$id" '[.data[] | select(.id == $id) | .display_name // .id] | first // empty' <<< "$models")
-        [[ "$id" == "$glm" ]] && label='GLM 5.3 (text-only recipe)'
-        [[ "$id" == "$ds" ]] && label='Inkling 2 Small (1M, vision)'
+        [[ "$id" == "$glm" ]] && label="$glm_label"
+        [[ "$id" == "$ds" ]] && label="$ds_label"
         label="${label//|/ }"
         pairs+=("${role}=${id}|${label}")
     done
     for id in "${ids[@]}"; do
         label=$(jq -r --arg id "$id" '[.data[] | select(.id == $id) | .display_name // .id] | first // empty' <<< "$models")
-        [[ "$id" == "$glm" ]] && label='GLM 5.3 (text-only recipe)'
-        [[ "$id" == "$ds" ]] && label='Inkling 2 Small (1M, vision)'
+        [[ "$id" == "$glm" ]] && label="$glm_label"
+        [[ "$id" == "$ds" ]] && label="$ds_label"
         # The shared picker uses a pipe separator; never allow a label to inject it.
         label="${label//|/ }"
         pairs+=("=${id}|${label}")

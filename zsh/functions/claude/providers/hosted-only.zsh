@@ -129,7 +129,13 @@ _claude_hosted_launch() (
     # be 200k" warning; Claude Code strips it before the request, so the proxy
     # still sees the bare id. modelSettings keys use the bare id.
     local glm1m="${glm}[1m]" ds1m="${ds}[1m]"
-    local -a picks=("fable=${glm1m}|GLM 5.3 (1M)" "opus=${glm1m}|GLM 5.3 (1M)" "haiku=${glm1m}|GLM 5.3 (1M)" "=${ds1m}|Inkling 2 Small (1M, vision)")
+    # Picker labels follow the CONFIGURED ids (hosted-only-review, dotfiles#671):
+    # a pinned slot must not wear the default's name; non-default ids label with
+    # their bare tail, same rule as the Codex catalogs.
+    local glm_label="GLM 5.3" ds_label="Inkling 2 Small"
+    [[ "$glm" != rits/zai-org/glm-5-3 ]] && glm_label="${glm##*/}"
+    [[ "$ds" != rits/thinkingmachines/Inkling-2-Small ]] && ds_label="${ds##*/}"
+    local -a picks=("fable=${glm1m}|${glm_label} (1M)" "opus=${glm1m}|${glm_label} (1M)" "haiku=${glm1m}|${glm_label} (1M)" "=${ds1m}|${ds_label} (1M, vision)")
     local classifier small subagent
     # Auto-mode classification and the small/fast tier default to the FALLBACK
     # slot (Inkling, 0.85 s TTFT with thinking:disabled on a short prompt, and
