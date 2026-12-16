@@ -107,6 +107,14 @@ default_alias=$(_hosted_only_proxy_vars claude 2>&1 >/dev/null)
 slot_pinned=$(HOSTED_ONLY_GLM_MODEL=rits/meta-models/Muse-Spark-Open-816B-A42B-NVFP4 HOSTED_ONLY_ALIAS_MODELS=claude-sonnet-5-5 _hosted_only_proxy_vars codex 2>&1 >/dev/null)
 [[ "$slot_pinned" != *"without rits/meta-models/Muse-Spark-Open"* ]] || fail "a slot pin of the retired id must not warn: $slot_pinned"
 _hosted_only_proxy_vars claude   # the probes ran in subshells: restore the globals
+# A carried-over DEEPSEEK_MODEL pin of the retired id (the slot default until
+# the retirement) warns: the gateway dropped the id, so the pin keeps the
+# fallback + vision slot on borrowed time (hosted-only-review, dotfiles#671)
+retire_pin=$(HOSTED_ONLY_DEEPSEEK_MODEL=rits/deepseek-ai/DeepSeek-V4.1-Flash-1017 _hosted_only_proxy_vars claude 2>&1 >/dev/null)
+[[ "$retire_pin" == *"hosted catalog has dropped"* ]] || fail "retired-id slot pin warning missing: $retire_pin"
+[[ "$retire_pin" != *"without rits/deepseek-ai/DeepSeek-V4.1-Flash-1017"* ]] || fail "a slot pin of the retired id must not fire the alias-list warning: $retire_pin"
+retire_default=$(_hosted_only_proxy_vars claude 2>&1 >/dev/null)
+[[ "$retire_default" != *"hosted catalog has dropped"* ]] || fail "the default pair must not warn about the retired id: $retire_default"
 # An id that IS a slot is served as itself, never as an alias of the primary: the
 # Go side drops it from the alias set, and so must the launcher (config.yaml,
 # fingerprint and the slot mapping all read this list)

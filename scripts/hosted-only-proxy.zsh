@@ -244,6 +244,17 @@ _hosted_only_proxy_vars() {
           && "$_hop_glm" != *DeepSeek-V4.1-Flash* && "$_hop_deepseek" != *DeepSeek-V4.1-Flash* ]]; then
         print -ru2 -- "hosted-only: ALIAS_MODELS is set without rits/deepseek-ai/DeepSeek-V4.1-Flash-1017 — sessions that stored the retired DeepSeek id will get 400 on continue; add it to the list."
     fi
+    # A carried-over HOSTED_ONLY_DEEPSEEK_MODEL pin of the retired id is the
+    # dangerous case now: that pin was this slot's DEFAULT until the
+    # 2026-12-15 retirement, so any long-lived shell (or T3 provider template)
+    # still exporting it pins the fallback + vision slot — and the safeguards
+    # judge and classifier tier that ride the slot — to an id the gateway has
+    # dropped from its hosted catalog. It still serves today (/v1/models lags
+    # the docs), so say so instead of failing: unpinned, the slot follows the
+    # Inkling default (hosted-only-review, dotfiles#671).
+    if [[ "$_hop_deepseek" == rits/deepseek-ai/DeepSeek-V4.1-Flash-1017 ]]; then
+        print -ru2 -- "hosted-only: the fallback slot is pinned to rits/deepseek-ai/DeepSeek-V4.1-Flash-1017, which the gateway's hosted catalog has dropped (docs first; it still answers today) — unset HOSTED_ONLY_DEEPSEEK_MODEL to follow the default (Inkling 2 Small) before it starts failing."
+    fi
     # The safeguards judge is resolved by the shared-env list's own entry
     # (through the value-only resolver) — never as an export here: this
     # function also runs in the user's interactive shell via the stop helpers,

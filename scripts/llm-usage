@@ -2670,10 +2670,10 @@ PAIR_REVERT_T = datetime(2026, 11, 16, 16, 48, 59, tzinfo=timezone.utc).timestam
 # The DeepSeek retirement (2026-12-15): the fallback slot moved to Inkling 2
 # Small and rits/deepseek-ai/DeepSeek-V4.1-Flash-1017 became a retired alias
 # served from the primary, exactly like Muse after the revert. Anchored to the
-# retirement commit's own timestamp, same precision and same residual window
-# (a machine restarting later logs its gap as vision, self-healing) as the
-# swap/revert constants above.
-PAIR_DEEPSEEK_RETIRE_T = datetime(2026, 12, 15, 9, 30, 0, tzinfo=timezone.utc).timestamp()
+# retirement commit's own committer timestamp (6324b73, 2026-12-14T23:45:25Z),
+# same precision and same residual window (a machine restarting later logs its
+# gap as vision, self-healing) as the swap/revert constants above.
+PAIR_DEEPSEEK_RETIRE_T = datetime(2026, 12, 14, 23, 45, 25, tzinfo=timezone.utc).timestamp()
 def hosted_only_route(ev):
     """True when the event's port is a hosted-only proxy (EnMaaS never swapped)."""
     return PROXIES.get(str(ev.get("port")), (None, None))[0] in SWAPPED_PAIR_ROUTES

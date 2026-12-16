@@ -250,7 +250,10 @@ if [[ "$reviewer" != "$_hop_glm" && "$reviewer" != "$ds" ]]; then
 fi
 typeset catalog="$_hop_runtime/hosted-only-models.json" version shape
 version=$("$native" --version 2>/dev/null) || version=unknown
-shape="$version|shape3|$_hop_glm|$ds|$reviewer|$glm_ctx|$ds_ctx|$shim"
+# shape4 (2026-12-15): same rule as the EnMaaS catalog — the shape must change
+# when entry CONTENT changes; shape3 carried the stale DeepSeek label over the
+# new Inkling id for one revision of this PR.
+shape="$version|shape4|$_hop_glm|$ds|$reviewer|$glm_ctx|$ds_ctx|$shim"
 if [[ ! -s "$catalog" || "$(<"$catalog.version" 2>/dev/null)" != "$shape" ]]; then
     "$native" debug models --bundled 2>/dev/null | jq --arg glm "$_hop_glm" --arg ds "$ds" \
         --arg review "$reviewer" --argjson gctx "$glm_ctx" --argjson dctx "$ds_ctx" --argjson shim "$shim" '
@@ -263,7 +266,7 @@ if [[ ! -s "$catalog" || "$(<"$catalog.version" 2>/dev/null)" != "$shape" ]]; th
             ($base | common | .slug = $glm | .display_name = "GLM 5.3" | .priority = 13
                 | .input_modalities = ["text"]
                 | .context_window = $gctx | .max_context_window = $gctx),
-            ($base | common | .slug = $ds | .display_name = "DeepSeek V4.1 Flash" | .priority = 14
+            ($base | common | .slug = $ds | .display_name = "Inkling 2 Small" | .priority = 14
                 | .input_modalities = ["text", "image"]
                 | .context_window = $dctx | .max_context_window = $dctx)]}' \
         > "$catalog.tmp" && mv -f "$catalog.tmp" "$catalog" && print -r -- "$shape" >| "$catalog.version" || {

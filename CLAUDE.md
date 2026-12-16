@@ -212,13 +212,17 @@ and `scripts/llm-usage`. Read `docs/notes/hosted-only-go-proxy.md` and
   **fallback + vision** slot. The names predate the 2026-11-14 swap (and its 11-16
   revert); the pair picker, the vision reroute and the `[1m]` picker refs all key off
   the slots, so a swap changes the ids, not the machinery.
-- Primary = the stronger coder; fallback = the model that takes images. Current pair:
-  **GLM 5.3** primary (text-only; Artificial Analysis' Coding Agent Index 48.9 vs
-  DeepSeek's 46.3, Terminal-Bench 4.0 41.9 vs 26.8), **DeepSeek V4.1 Flash** fallback
-  and vision target (GLM answers 400 to every image). Both are `rits/` ids with the 1M
-  window. The 11-14 swap's "DeepSeek is the stronger coder" claim leaned on
-  vendor-reported DeepSWE/TB2.1 numbers; see `docs/notes/deepseek-v41-flash-vs-glm.md`.
-- Short-name knob values (`glm`, `deepseek`) follow the **slots**, not the model names —
+- Primary = the stronger coder; fallback = the model that takes images. Current pair
+  since the 2026-12-15 DeepSeek retirement: **GLM 5.3** primary (text-only; Artificial
+  Analysis' Coding Agent Index 48.9), **Inkling 2 Small** fallback and vision target
+  (GLM answers 400 to every image; Inkling beats the other image-capable hosted model,
+  Muse Spark Open, on coding and perception, honours `thinking:disabled` at ~0.85 s
+  TTFT, and its reasoning blocks arrive as valid JSON - Muse's do not). Both are
+  `rits/` ids with the 1M window. The 11-14 swap's "DeepSeek is the stronger coder"
+  claim leaned on vendor-reported DeepSWE/TB2.1 numbers; see
+  `docs/notes/deepseek-v41-flash-vs-glm.md`.
+- Short-name knob values (`glm`, `deepseek`, `inkling`) follow the **slots**, not the
+  model names —
   a pin made before a swap means a different model afterwards. Pin a full id to fix
   which model a slot holds; it does not stop a request moving between slots (the vision
   reroute and the router fallback still do that).
@@ -227,9 +231,10 @@ and `scripts/llm-usage`. Read `docs/notes/hosted-only-go-proxy.md` and
   `ALIAS_MODELS` is never read — an alias is served by the primary slot) instead of
   letting the cost guard answer 400 on continue.
 - `config.go`'s built-in defaults are per flavor: claude/codex default to the GLM +
-  DeepSeek pair plus `claude-sonnet-5-5` and the retired Muse id as aliases, so a
-  hand-run `ensure`/`watch` regenerates what those ports serve. The route-table flavors keep the **EnMaaS** pair (GLM 5.3 +
-  DeepSeek V4.1 Flash, no aliases) because nothing sets those knobs for them — but
+  Inkling pair plus `claude-sonnet-5-5` and the retired Muse and DeepSeek ids as
+  aliases, so a hand-run `ensure`/`watch` regenerates what those ports serve. The
+  route-table flavors keep the **EnMaaS** pair (GLM 5.3 + Inkling, no aliases)
+  because nothing sets those knobs for them — but
   **exported** `HOSTED_ONLY_*` knobs do reach the EnMaaS child (its controller forwards
   `CHILD_ENV_PREFIXES`), so exporting `HOSTED_ONLY_{GLM,DEEPSEEK}_MODEL` or
   `HOSTED_ONLY_ALIAS_MODELS` also changes that flavor's slots, aliases, vision reroute,
@@ -276,10 +281,10 @@ and `scripts/llm-usage`. Read `docs/notes/hosted-only-go-proxy.md` and
 
 ### Catalogs and rollout
 
-- Codex catalog shape versions (`shape1` → `shape2`) bump whenever entry **content**
+- Codex catalog shape versions (`shape1` → `shape4`) bump whenever entry **content**
   changes, not just the ids — otherwise a mislabeled cache from an intermediate revision
-  survives the revert. Each flavor labels its own pair (the EnMaaS catalog is GLM 5.3
-  text-only + DeepSeek V4.1 Flash).
+  survives the revert. Each flavor labels its own pair (both catalogs are GLM 5.3
+  text-only + the fallback slot).
 - Never restart a proxy a live session is routed through. A changed config, hook, key or
   model pair changes the fingerprint; under a busy proxy the launcher refuses to restart
   and names the ids the running proxy does not serve. `<flavor>-hosted-only-restart`
