@@ -229,7 +229,11 @@ and `scripts/llm-usage`. Read `docs/notes/hosted-only-go-proxy.md` and
 - A retired model must keep working for sessions that stored it: add its id to
   `HOSTED_ONLY_ALIAS_MODELS` (legacy name `GLM_HYBRID_ALIAS_MODELS`; a bare
   `ALIAS_MODELS` is never read — an alias is served by the primary slot) instead of
-  letting the cost guard answer 400 on continue.
+  letting the cost guard answer 400 on continue. **EnMaaS-flavor exception**: that
+  child is route-table driven and serves no alias rows, and its forced dialect
+  routes follow the current pair, so this rule holds only on the hosted-only
+  flavors — a stored EnMaaS session on a retired id rides only until the gateway
+  drops it (accepted; see the rollout note in the retiring PR).
 - `config.go`'s built-in defaults are per flavor: claude/codex default to the GLM +
   Inkling pair plus `claude-sonnet-5-5` and the retired Muse and DeepSeek ids as
   aliases, so a hand-run `ensure`/`watch` regenerates what those ports serve. The

@@ -2701,7 +2701,7 @@ def reroute_kind(ev):
               hosted-only port after the revert / deepseek->glm after the 2026-12-15
               retirement (the retired alias id resolves to the primary)
     vision    one hosted slot requested, the other served (image-input fallback;
-              the pair is slot-based, so glm/deepseek/muse in either direction —
+              the pair is slot-based, so glm/deepseek/muse/inkling in either direction —
               EnMaaS never swapped, and hosted-only events outside the window
               ran GLM primary, so both are vision reroutes)
     fallback  the router retried on another deployment after a failed first attempt;
