@@ -256,11 +256,13 @@ _hosted_only_proxy_vars() {
     # dropped id. It still serves today (/v1/models lags the docs), so say so
     # instead of failing: unpinned, the slots follow the GLM + Inkling
     # defaults.
+    local retire_knob="${HOSTED_ONLY_DEEPSEEK_MODEL+HOSTED_ONLY_DEEPSEEK_MODEL}${GLM_HYBRID_DEEPSEEK_MODEL+ GLM_HYBRID_DEEPSEEK_MODEL}"
     if [[ "$_hop_deepseek" == rits/deepseek-ai/DeepSeek-V4.1-Flash-1017 ]]; then
-        print -ru2 -- "hosted-only: the fallback slot is pinned to rits/deepseek-ai/DeepSeek-V4.1-Flash-1017, which the gateway's hosted catalog has dropped (docs first; it still answers today) — unset HOSTED_ONLY_DEEPSEEK_MODEL to follow the default (Inkling 2 Small) before it starts failing."
+        print -ru2 -- "hosted-only: the fallback slot is pinned to rits/deepseek-ai/DeepSeek-V4.1-Flash-1017, which the gateway's hosted catalog has dropped (docs first; it still answers today) — unset ${retire_knob# } to follow the default (Inkling 2 Small) before it starts failing."
     fi
+    local retire_glm_knob="${HOSTED_ONLY_GLM_MODEL+HOSTED_ONLY_GLM_MODEL}${GLM_HYBRID_MODEL+ GLM_HYBRID_MODEL}"
     if [[ "$_hop_glm" == rits/deepseek-ai/DeepSeek-V4.1-Flash-1017 ]]; then
-        print -ru2 -- "hosted-only: the primary slot is pinned to rits/deepseek-ai/DeepSeek-V4.1-Flash-1017, which the gateway's hosted catalog has dropped (docs first; it still answers today) — unset HOSTED_ONLY_GLM_MODEL to follow the default (GLM 5.3) before it starts failing."
+        print -ru2 -- "hosted-only: the primary slot is pinned to rits/deepseek-ai/DeepSeek-V4.1-Flash-1017, which the gateway's hosted catalog has dropped (docs first; it still answers today) — unset ${retire_glm_knob# } to follow the default (GLM 5.3) before it starts failing."
     fi
     # The safeguards judge is resolved by the shared-env list's own entry
     # (through the value-only resolver) — never as an export here: this

@@ -135,16 +135,23 @@ if [[ "$backend" == enmaas ]]; then
     # shape2 catalog would keep the stale label after the ids changed.
     shape="$version|shape3|$glm_id|$ds_id|$review|$shim"
     if [[ ! -s "$catalog" || "$(<"$catalog.version" 2>/dev/null)" != "$shape" ]]; then
+        # Labels follow the CONFIGURED ids (CodeRabbit review, dotfiles#671): a
+        # pinned slot must not wear the default's name. Non-default ids label
+        # with their bare tail — accurate, and never claims a model it is not.
+        typeset glm_label="GLM 5.3" ds_label="Inkling 2 Small"
+        [[ "$glm_id" != rits/zai-org/glm-5-3 ]] && glm_label="${glm_id##*/}"
+        [[ "$ds_id" != rits/thinkingmachines/Inkling-2-Small ]] && ds_label="${ds_id##*/}"
         "$native" debug models --bundled 2>/dev/null | jq --arg glm "$glm_id" --arg ds "$ds_id" --arg review "$review" \
+            --arg glm_label "$glm_label" --arg ds_label "$ds_label" \
             --argjson shim "$shim" '
             ([.models[] | select(.slug == "gpt-5.5")] + [.models[] | select(.visibility == "list")]
                 | first // error("no bundled model to clone")) as $base
             | def hosted: .auto_review_model_override = $review | .tool_mode = "direct"
                 | .supports_search_tool = ($shim == 1) | .upgrade = null;
             {models: ([.models[] | select(.slug != $glm and .slug != $ds)] + [
-                ($base | hosted | .slug = $glm | .display_name = "GLM 5.3" | .priority = 13
+                ($base | hosted | .slug = $glm | .display_name = $glm_label | .priority = 13
                     | .input_modalities = ["text"] | .context_window = 1048576 | .max_context_window = 1048576),
-                ($base | hosted | .slug = $ds | .display_name = "Inkling 2 Small" | .priority = 14
+                ($base | hosted | .slug = $ds | .display_name = $ds_label | .priority = 14
                     | .input_modalities = ["text", "image"] | .context_window = 1048576 | .max_context_window = 1048576)])}' \
             > "$catalog.tmp" && mv -f "$catalog.tmp" "$catalog" && print -r -- "$shape" >| "$catalog.version" || {
             rm -f "$catalog.tmp"
@@ -255,18 +262,24 @@ version=$("$native" --version 2>/dev/null) || version=unknown
 # new Inkling id for one revision of this PR.
 shape="$version|shape4|$_hop_glm|$ds|$reviewer|$glm_ctx|$ds_ctx|$shim"
 if [[ ! -s "$catalog" || "$(<"$catalog.version" 2>/dev/null)" != "$shape" ]]; then
+    # Labels follow the CONFIGURED ids (CodeRabbit review, dotfiles#671), same
+    # rule as the EnMaaS block above.
+    typeset glm_label="GLM 5.3" ds_label="Inkling 2 Small"
+    [[ "$_hop_glm" != rits/zai-org/glm-5-3 ]] && glm_label="${_hop_glm##*/}"
+    [[ "$ds" != rits/thinkingmachines/Inkling-2-Small ]] && ds_label="${ds##*/}"
     "$native" debug models --bundled 2>/dev/null | jq --arg glm "$_hop_glm" --arg ds "$ds" \
-        --arg review "$reviewer" --argjson gctx "$glm_ctx" --argjson dctx "$ds_ctx" --argjson shim "$shim" '
+        --arg review "$reviewer" --arg glm_label "$glm_label" --arg ds_label "$ds_label" \
+        --argjson gctx "$glm_ctx" --argjson dctx "$ds_ctx" --argjson shim "$shim" '
         [.models[] | select(.slug == "gpt-5.5")] + [.models[] | select(.visibility == "list")]
         | first // error("no bundled model to clone")
         | . as $base
         | def common: .auto_review_model_override = $review | .tool_mode = "direct"
             | .supports_search_tool = ($shim == 1) | .upgrade = null;
         {models: [
-            ($base | common | .slug = $glm | .display_name = "GLM 5.3" | .priority = 13
+            ($base | common | .slug = $glm | .display_name = $glm_label | .priority = 13
                 | .input_modalities = ["text"]
                 | .context_window = $gctx | .max_context_window = $gctx),
-            ($base | common | .slug = $ds | .display_name = "Inkling 2 Small" | .priority = 14
+            ($base | common | .slug = $ds | .display_name = $ds_label | .priority = 14
                 | .input_modalities = ["text", "image"]
                 | .context_window = $dctx | .max_context_window = $dctx)]}' \
         > "$catalog.tmp" && mv -f "$catalog.tmp" "$catalog" && print -r -- "$shape" >| "$catalog.version" || {
