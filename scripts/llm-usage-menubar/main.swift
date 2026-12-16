@@ -674,7 +674,7 @@ func dynamicColor(light: NSColor, dark: NSColor) -> NSColor {
 /// Bar colours per model vendor. Claude/GPT/GLM follow the logo brand colours; DeepSeek and Gemini are moved off their
 /// (blue) brand colours so the three stay apart from GLM at a glance.
 let vendorChartColors: [String: NSColor] = [
-    "claude": rgb(0xD97757), "openai": rgb(0x10A37F), "glm": rgb(0x3556E8), "deepseek": rgb(0x9B5DE5), "gemini": rgb(0x1AA6B7), "qwen": rgb(0x615CED), "other": rgb(0x8E8E93),
+    "claude": rgb(0xD97757), "openai": rgb(0x10A37F), "glm": rgb(0x3556E8), "deepseek": rgb(0x9B5DE5), "muse": rgb(0xA03E8C), "inkling": rgb(0x9A6B06), "gemini": rgb(0x1AA6B7), "qwen": rgb(0x615CED), "other": rgb(0x8E8E93),
 ]
 func vendorColor(_ key: String) -> NSColor { vendorChartColors[key] ?? vendorChartColors["other"]! }
 
@@ -688,6 +688,8 @@ func vendorKey(forModel model: String) -> String {
         ("openai", "gpt|luna|codex|openai|^o[134](-|$)"),
         ("glm", "glm|zai"),
         ("deepseek", "deepseek"),
+        ("muse", "muse"),
+        ("inkling", "inkling"),
         ("gemini", "gemini"),
         ("qwen", "qwen"),
     ]
@@ -1189,7 +1191,7 @@ final class MonitorView: NSView {
     // MARK: graph hover readout
 
     func vendorName(_ key: String) -> String {
-        ["claude": "Claude", "openai": "GPT", "glm": "GLM", "deepseek": "DeepSeek", "gemini": "Gemini", "other": "Other"][key] ?? key
+        ["claude": "Claude", "openai": "GPT", "glm": "GLM", "deepseek": "DeepSeek", "muse": "Muse", "inkling": "Inkling", "gemini": "Gemini", "qwen": "Qwen", "other": "Other"][key] ?? key
     }
 
     /// Crosshair on every graph at the hovered minute, plus a readout box for that minute next to the mouse.

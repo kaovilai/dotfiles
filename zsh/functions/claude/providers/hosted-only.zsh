@@ -3,15 +3,16 @@
 # startup-read knobs (CLAUDE_CODE_MAX_OUTPUT_TOKENS) win there too.
 # ---------------------------------------------------------------------------
 # claude-hosted-only: EnMaaS-hosted free models only (GLM 5.3 main -- the
-# stronger agentic coder per Artificial Analysis' Coding Agent Index; DeepSeek
-# V4.1 Flash is the outage fallback, the auto-mode classifier / small-fast tier
+# stronger agentic coder per Artificial Analysis' Coding Agent Index; Inkling 2
+# Small is the outage fallback, the auto-mode classifier / small-fast tier
 # and the vision target, selectable with --model
-# rits/deepseek-ai/DeepSeek-V4.1-Flash-1017[1m]: the proxy's vision reroute sends
+# rits/thinkingmachines/Inkling-2-Small[1m]: the proxy's vision reroute sends
 # image-carrying requests there because GLM answers 400 to images). Muse Spark
-# Open is only a retired alias now (served from the primary).
+# Open and DeepSeek V4.1 Flash are only retired aliases now (served from the
+# primary; DeepSeek left the gateway's hosted catalog 2026-12-15).
 # Retired names stay as aliases: claude-glm-hybrid, claude-glm-only (the old
-# "hybrid" mode put the auto-mode classifier on an OpenAI model; DeepSeek now
-# covers classifier and helpers, so no OpenAI key or route is used).
+# "hybrid" mode put the auto-mode classifier on an OpenAI model; the fallback
+# slot now covers classifier and helpers, so no OpenAI key or route is used).
 #
 # Claude Code picks the auto-mode classifier from ANTHROPIC_DEFAULT_SONNET_MODEL
 # (claude-sonnet-5-5 / claude-opus-5-5 ids are refused there) and sends it to
@@ -19,28 +20,29 @@
 # the monthly EnMaaS budget) cannot reach Claude/GPT through EnMaaS, so all
 # models go through the local "claude" hosted-only Go proxy
 # (scripts/hosted-only-proxy.zsh, port 4148): both slots -> anthropic/
-# Messages on the EnMaaS root (same as claude-enmaas). The slots are named for
-# the models they held before the 2026-11-14 swap and the 11-16 revert: "glm" =
-# PRIMARY (GLM 5.3), "deepseek" = FALLBACK + vision target (DeepSeek V4.1
-# Flash, multimodal — GLM answers 400 to images, so the reroute lands here).
-# Short-name knob values follow the SLOTS, not the names — pin a full id when
-# the model must not move, but keep the two slots distinct: a GLM_MODEL pin
-# carried over from the 11-14..16 window equals the fallback default, and a
+# Messages on the EnMaaS root (same as claude-enmaas). The slots keep the
+# names they held before the 2026-11-14 swap and the 11-16 revert: "glm" =
+# PRIMARY (GLM 5.3), "deepseek" = FALLBACK + vision target (Inkling 2 Small
+# since 2026-12-15, multimodal — GLM answers 400 to images, so the reroute
+# lands here). Short-name knob values follow the SLOTS, not the names — pin a
+# full id when the model must not move, but keep the two slots distinct: a
 # pair with one id in both slots has no outage fallback and no vision target
 # (the launcher warns).
 # The proxy's hook cuts reasoning on requests without a thinking field (GLM
 # only reduces it, so the classifier/small-fast tiers are pinned to the fallback
-# slot, DeepSeek, whose 1.8-2.3 s beats GLM's 4-6 s on a 40k classifier prompt).
+# slot; Inkling honours thinking:disabled with a sub-second first token at the
+# gateway's default effort — measured 0.85 s on a short prompt 2026-12-15).
 # It also sends primary-slot requests that contain an image to the fallback
-# slot (DeepSeek, multimodal). Main model and the subagent stay on the primary
+# slot (Inkling, multimodal). Main model and the subagent stay on the primary
 # slot.
 # Knobs: HOSTED_ONLY_CLASSIFIER_MODEL (sonnet tier = auto-mode classifier) and
-# HOSTED_ONLY_SMALL_FAST_MODEL default the FALLBACK slot (DeepSeek V4.1 Flash,
-# the fast model: 1.8-2.3 s vs GLM's 4-6 s on a 40k classifier prompt, and it
-# honours thinking:disabled — the right latency profile for per-tool-call
-# classification). HOSTED_ONLY_SUBAGENT_MODEL (subagents, forced; workflow
+# HOSTED_ONLY_SMALL_FAST_MODEL default the FALLBACK slot (Inkling 2 Small, the
+# fast model: 0.85 s TTFT with thinking:disabled — the right latency profile
+# for per-tool-call classification; Muse was rejected for the role because it
+# always reasons before answering and the gateway emits malformed JSON for its
+# thinking blocks). HOSTED_ONLY_SUBAGENT_MODEL (subagents, forced; workflow
 # subagents too) defaults the PRIMARY slot (GLM 5.3, the stronger agentic
-# coder). Values: glm, deepseek, or an id.
+# coder). Values: glm, deepseek, inkling, or an id.
 # HOSTED_ONLY_CLIENT_MAX_RETRIES (default 3) sets CLAUDE_CODE_MAX_RETRIES (Claude
 # Code default 10) — bounds retries of real 5xx errors. Rate-limit and outage
 # answers arrive as 429 + retry-after: with CLAUDE_CODE_RETRY_WATCHDOG=1 (set
@@ -50,7 +52,7 @@
 # for T3 to snooze on. Verified against claude 2.1.322
 # (docs/notes/claude-code-429-503-handling.md).
 # Auto-mode review: the proxy ANSWERS the safeguards protocol server-side
-# (HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL, default the DeepSeek fallback slot;
+# (HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL, default the fallback slot;
 # the client-side classifier it replaces retires ~2027-01). Sessions ask for
 # server review via CLAUDE_PROVIDER_AUTO_MODE_SERVER set to the flavor's base URL
 # the settings pin both honor it, dotfiles#669). Set
@@ -108,6 +110,17 @@ _claude_hosted_launch() (
                 if (( ! ok )); then
                     print -ru2 -- "claude-hosted-only: HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL=$judge is not a served model (primary, fallback or alias); safeguards review stays client-side until the id is a route entry."
                     export HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL=""
+                elif [[ "$judge" != "$_hop_glm" && "$judge" != "$_hop_deepseek" && "$judge" == rits/* ]]; then
+                    # A retired rits/ alias the route table still serves
+                    # (CodeRabbit review, dotfiles#671): the gate accepts it,
+                    # but the proxy resolves aliases to the PRIMARY — a judge
+                    # pinned as the full DeepSeek id before the retirement
+                    # silently reviews as GLM now, and the fail-closed matrix
+                    # never sees it (it answers, just as the wrong model).
+                    # claude-* aliases always meant the primary and stay quiet.
+                    # Say so: the pin is honored for compatibility, not as a
+                    # reviewer choice.
+                    print -ru2 -- "claude-hosted-only: HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL=$judge is a retired alias served from the primary ($_hop_glm) — the judge answers as $_hop_glm, not as the model the pin names; pin the fallback id ($_hop_deepseek) to choose that judge."
                 fi
             fi
         fi
@@ -118,10 +131,16 @@ _claude_hosted_launch() (
     # be 200k" warning; Claude Code strips it before the request, so the proxy
     # still sees the bare id. modelSettings keys use the bare id.
     local glm1m="${glm}[1m]" ds1m="${ds}[1m]"
-    local -a picks=("fable=${glm1m}|GLM 5.3 (1M)" "opus=${glm1m}|GLM 5.3 (1M)" "haiku=${glm1m}|GLM 5.3 (1M)" "=${ds1m}|DeepSeek V4.1 Flash (1M, vision)")
+    # Picker labels follow the CONFIGURED ids (hosted-only-review, dotfiles#671):
+    # a pinned slot must not wear the default's name; non-default ids label with
+    # their bare tail, same rule as the Codex catalogs.
+    local glm_label="GLM 5.3" ds_label="Inkling 2 Small"
+    [[ "$glm" != rits/zai-org/glm-5-3 ]] && glm_label="${glm##*/}"
+    [[ "$ds" != rits/thinkingmachines/Inkling-2-Small ]] && ds_label="${ds##*/}"
+    local -a picks=("fable=${glm1m}|${glm_label} (1M)" "opus=${glm1m}|${glm_label} (1M)" "haiku=${glm1m}|${glm_label} (1M)" "=${ds1m}|${ds_label} (1M, vision)")
     local classifier small subagent
     # Auto-mode classification and the small/fast tier default to the FALLBACK
-    # slot (DeepSeek, 1.8-2.3 s on a 40k classifier prompt vs GLM's 4-6 s, and
+    # slot (Inkling, 0.85 s TTFT with thinking:disabled on a short prompt, and
     # it honours thinking:disabled). A fallback outage is covered in-request by
     # the proxy's pair picker (classifier calls are image-free and can run on
     # either). Knobs override.
@@ -136,7 +155,7 @@ _claude_hosted_launch() (
     local safeguards="${HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL-}"
     small="$(_claude_hosted_ref "${HOSTED_ONLY_SMALL_FAST_MODEL:-$ds}" "$glm" "$ds")"
     # Subagents do the coding: the primary slot (GLM 5.3 tops Artificial
-    # Analysis' Coding Agent Index, 48.9 vs DeepSeek's 46.3).
+    # Analysis' Coding Agent Index, 48.9).
     subagent="$(_claude_hosted_ref "${HOSTED_ONLY_SUBAGENT_MODEL:-$glm}" "$glm" "$ds")"
     local -a reply
     _claude_picker_args "${picks[@]}"
@@ -203,12 +222,13 @@ _claude_hosted_launch() (
     _claude_invoke --settings "$settings" "$@"
 )
 
-# _claude_hosted_ref <glm|deepseek|id> <glm-id> <deepseek-id>: knob value ->
-# "[1m]" model ref (short names glm / deepseek accepted).
+# _claude_hosted_ref <glm|deepseek|inkling|id> <glm-id> <deepseek-id>: knob value ->
+# "[1m]" model ref (short names glm / deepseek / inkling accepted; deepseek and
+# inkling both name the fallback slot).
 _claude_hosted_ref() {
     case "$1" in
         glm) print -r -- "${2}[1m]" ;;
-        deepseek) print -r -- "${3}[1m]" ;;
+        (deepseek|inkling)) print -r -- "${3}[1m]" ;;
         *\[1m\]) print -r -- "$1" ;;
         *) print -r -- "${1}[1m]" ;;
     esac

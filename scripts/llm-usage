@@ -116,6 +116,9 @@ def strip_model(model):
     elif "muse" in m:
         # rits/meta-models/Muse-Spark-Open-816B-A42B-NVFP4 -> muse-spark-open-816b-a42b-nvfp4
         m = re.sub(r"-\d{4,}$", "", m.split("/")[-1])
+    elif "inkling" in m:
+        # rits/thinkingmachines/Inkling-2-Small -> inkling-2-small
+        m = m.split("/")[-1]
     else:
         for prefix in ("anthropic/", "vertex_ai/", "openai/", "bedrock/", "github_copilot/", "copilot/"):
             if m.startswith(prefix):
@@ -144,6 +147,9 @@ def family(model):
     if "muse" in m:
         # Muse Spark Open: the hosted-only fallback slot 2026-11-14..16, a retired alias since
         return "muse"
+    if "inkling" in m:
+        # Inkling 2 Small: the hosted-only fallback slot since the 2026-12-15 DeepSeek retirement
+        return "inkling"
     if "luna" in m:
         return "luna"
     if m.startswith(("gpt", "o1", "o3", "o4")):
@@ -2635,7 +2641,10 @@ def quota_spans(quota, now, window=MB_HOUR):
 CLAUDE_FAMILIES = ("opus", "sonnet", "haiku", "fable")
 # The hosted-only pair's slots: the routers move a request between these only to
 # serve one the requested slot cannot (images), never across vendors otherwise.
-HOSTED_SLOT_FAMILIES = ("glm", "deepseek", "muse")
+# inkling joined at the 2026-12-15 DeepSeek retirement (the pair became
+# glm + inkling); glm/deepseek/muse stay listed for history and the retired
+# ids' alias/vision classification below.
+HOSTED_SLOT_FAMILIES = ("glm", "deepseek", "muse", "inkling")
 # Proxies whose pair ran swapped (2026-11-14 -> 11-16): glm-5-3 was an ALIAS id
 # served from the primary slot there. The pair was reverted on 2026-11-16 (GLM
 # back on the primary), so only events logged inside that window are aliases;
@@ -2658,6 +2667,13 @@ PAIR_SWAP_T = datetime(2026, 11, 14, 5, 13, 40, tzinfo=timezone.utc).timestamp()
 # swapped pair (which pair it served is not in the event), so the cutoff errs
 # toward the common case, as the swap's did.
 PAIR_REVERT_T = datetime(2026, 11, 16, 16, 48, 59, tzinfo=timezone.utc).timestamp()
+# The DeepSeek retirement (2026-12-15): the fallback slot moved to Inkling 2
+# Small and rits/deepseek-ai/DeepSeek-V4.1-Flash-1017 became a retired alias
+# served from the primary, exactly like Muse after the revert. Anchored to the
+# retirement commit's own committer timestamp (6324b73, 2026-12-14T23:45:00Z),
+# same precision and same residual window (a machine restarting later logs its
+# gap as vision, self-healing) as the swap/revert constants above.
+PAIR_DEEPSEEK_RETIRE_T = datetime(2026, 12, 14, 23, 45, 0, tzinfo=timezone.utc).timestamp()
 def hosted_only_route(ev):
     """True when the event's port is a hosted-only proxy (EnMaaS never swapped)."""
     return PROXIES.get(str(ev.get("port")), (None, None))[0] in SWAPPED_PAIR_ROUTES
@@ -2671,15 +2687,21 @@ def revert_alias_route(ev):
     """True when a retired-Muse request could only have been an alias resolution:
     hosted-only ports after the revert serve that id from the GLM primary."""
     return hosted_only_route(ev) and (ev.get("t") or 0) >= PAIR_REVERT_T
+def deepseek_retire_route(ev):
+    """True when a retired-DeepSeek request could only have been an alias
+    resolution: hosted-only ports after the retirement serve that id from the
+    GLM primary (Inkling holds the fallback slot now)."""
+    return hosted_only_route(ev) and (ev.get("t") or 0) >= PAIR_DEEPSEEK_RETIRE_T
 def reroute_kind(ev):
     """None for a direct call, else why the served model differs from the requested one.
 
     alias     a Claude name (sonnet, T3's claude-sonnet-5-5, the classifier tier) served by a hosted slot,
               or glm->deepseek logged on a hosted-only port inside the 2026-11-14..16
               swapped-pair window (glm-5-3 was an alias id there), or muse->glm on a
-              hosted-only port after the revert (Muse is the retired alias id now)
+              hosted-only port after the revert / deepseek->glm after the 2026-12-15
+              retirement (the retired alias id resolves to the primary)
     vision    one hosted slot requested, the other served (image-input fallback;
-              the pair is slot-based, so glm/deepseek/muse in either direction —
+              the pair is slot-based, so glm/deepseek/muse/inkling in either direction —
               EnMaaS never swapped, and hosted-only events outside the window
               ran GLM primary, so both are vision reroutes)
     fallback  the router retried on another deployment after a failed first attempt;
@@ -2700,6 +2722,12 @@ def reroute_kind(ev):
         # the retired Muse id is an ALIAS of the primary (GLM) since the revert:
         # a stored session continuing on it resolves there, not a vision move
         return "alias"
+    if req_f == "deepseek" and srv_f == "glm" and deepseek_retire_route(ev):
+        # the retired DeepSeek id is an ALIAS of the primary since the
+        # 2026-12-15 retirement: a stored session continuing on it resolves
+        # there, not a vision move (an image-carrying one moves on to the
+        # fallback slot below and reports vision)
+        return "alias"
     if req_f == "glm" and srv_f == "deepseek" and paired_route(ev):
         # inside the swap window glm-5-3 was an ALIAS of the primary slot on
         # these ports, so serving it there was an alias resolution. Everything
@@ -2707,8 +2735,9 @@ def reroute_kind(ev):
         # window ran GLM primary -> deepseek fallback = vision
         return "alias"
     if req_f in HOSTED_SLOT_FAMILIES and srv_f in HOSTED_SLOT_FAMILIES:
-        # image-input fallback between the pair's slots (deepseek -> muse, and
-        # the retired id -> muse once its alias resolution carries an image)
+        # image-input fallback between the pair's slots (glm -> inkling since
+        # the retirement, deepseek -> muse in the swapped window, and a retired
+        # id -> fallback once its alias resolution carries an image)
         return "vision"
     return "other"
 
@@ -2801,6 +2830,7 @@ MODEL_VENDORS = [
     ("glm", "GLM", r"glm|zai"),
     ("deepseek", "DeepSeek", r"deepseek"),
     ("muse", "Muse", r"muse"),  # Muse Spark Open: no upstream logo asset yet; own key, never "other" (= model_vendor's unmatched fallback)
+    ("inkling", "Inkling", r"inkling"),  # Inkling 2 Small, the fallback slot since 2026-12-15; own key for the same reason
     ("gemini", "Gemini", r"gemini"),
     ("qwen", "Qwen", r"qwen"),  # the MLX flavor's local Qwen3-Coder models
 ]
@@ -3656,6 +3686,7 @@ BRANDS = {
     "claude": ("claude", "anthropic"),
     "deepseek": ("deepseek",),
     "muse": ("muse", "spark", "meta-models"),  # Muse Spark Open, the hosted fallback slot
+    "inkling": ("inkling", "thinkingmachines",),  # Inkling 2 Small, the fallback slot since 2026-12-15
     "glm": ("glm", "zai", "zhipu"),
     "gpt": ("gpt", "openai", "o1", "o3", "o4"),
     "qwen": ("qwen",),  # the MLX flavor's local Qwen3-Coder models
@@ -3766,7 +3797,7 @@ def dashboard_data(since_text, source, hide, host=None):
         s["ttft"] = [pct(ttft_s.get((m, i), []), 50) for i in range(count)]
     # Fixed brand order keeps the color sequence that validate_palette.js
     # checked (adjacent CVD/normal-vision separation); volume ranks inside it.
-    brand_rank = {"claude": 0, "glm": 1, "deepseek": 2, "gpt": 3, "muse": 4}
+    brand_rank = {"claude": 0, "glm": 1, "deepseek": 2, "gpt": 3, "muse": 4, "inkling": 5}
     order = sorted(series, key=lambda m: (m == "Other", brand_rank.get(model_brand(m), 9), -sum(series[m]["req"])))
 
     ctx_hist = {m: [0] * len(CTX_BINS) for m in order}

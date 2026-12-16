@@ -54,20 +54,20 @@ _hosted_only_proxy_vars claude
 local cfg
 _hosted_only_proxy_vars claude
 cfg=$(_hosted_only_proxy_config)
-[[ "$cfg" == *'"anthropic/rits/deepseek-ai/DeepSeek-V4.1-Flash-1017"'* && "$cfg" == *'Muse-Spark-Open-816B-A42B-NVFP4'* ]] || fail "claude config lacks hosted models: $cfg"
+[[ "$cfg" == *'"anthropic/rits/thinkingmachines/Inkling-2-Small"'* && "$cfg" == *'Muse-Spark-Open-816B-A42B-NVFP4'* && "$cfg" == *'rits/deepseek-ai/DeepSeek-V4.1-Flash-1017'* ]] || fail "claude config lacks hosted models (fallback slot + retired aliases): $cfg"
 [[ "$cfg" == *'os.environ/HOSTED_ONLY_PROXY_TOKEN'* && "$cfg" == *'claude-sonnet-5-5'* ]] || fail "claude config shape"
 [[ "$cfg" != *luna* && "$cfg" != *api.openai.com* ]] || fail "OpenAI route leaked into config"
 [[ "$cfg" != *callbacks* && "$cfg" != *router_settings* && "$cfg" != *litellm_settings* ]] || fail "LiteLLM-only config blocks survived the retirement: $cfg"
 _hosted_only_proxy_vars codex
 cfg=$(_hosted_only_proxy_config)
-[[ "$cfg" == *'"openai/rits/deepseek-ai/DeepSeek-V4.1-Flash-1017"'* && "$cfg" == *'/v1"'* ]] || fail "codex dialect missing from merged config: $cfg"
-[[ "$cfg" == *'DeepSeek-V4.1-Flash-1017#openai'* && "$cfg" == *'Muse-Spark-Open-816B-A42B-NVFP4#openai'* ]] || fail "suffixed groups missing: $cfg"
+[[ "$cfg" == *'"openai/rits/thinkingmachines/Inkling-2-Small"'* && "$cfg" == *'/v1"'* ]] || fail "codex dialect missing from merged config: $cfg"
+[[ "$cfg" == *'Inkling-2-Small#openai'* && "$cfg" == *'Muse-Spark-Open-816B-A42B-NVFP4#openai'* && "$cfg" == *'DeepSeek-V4.1-Flash-1017#openai'* ]] || fail "suffixed groups missing: $cfg"
 [[ "$cfg" == *'claude-sonnet-5-5'* ]] || fail "merged config must serve the claude alias for both flavors: $cfg"
 [[ "$cfg" == *'model_name: "rits/meta-models/Muse-Spark-Open-816B-A42B-NVFP4"'* ]] || fail "merged config must carry the legacy Muse alias row the proxy serves: $cfg"
-[[ "${cfg##*model_name: \"rits/deepseek-ai/DeepSeek-V4.1-Flash-1017\"}" == *'#openai'* ]] || fail "bare primary group and suffixed group must be distinct entries: $cfg"
+[[ "${cfg##*model_name: \"rits/thinkingmachines/Inkling-2-Small\"}" == *'#openai'* ]] || fail "bare primary group and suffixed group must be distinct entries: $cfg"
 # the anthropic and openai deployments of the same model must not share a group
 # (4 slot deployments + one anthropic/#openai pair per alias)
-[[ "$(grep -c 'model_name:' <<< "$cfg")" == 8 ]] || fail "merged config must have 8 deployments (2 slots x 2 wires + 2 aliases x 2 wires): $cfg"
+[[ "$(grep -c 'model_name:' <<< "$cfg")" == 10 ]] || fail "merged config must have 10 deployments (2 slots x 2 wires + 3 aliases x 2 wires): $cfg"
 
 # knob defaults and overrides (fingerprint inputs)
 [[ "$_hop_fallback" == "1 1 60 600 1048576 512 3 16000" ]] || fail "fallback knob defaults: $_hop_fallback"
@@ -76,10 +76,10 @@ HOSTED_ONLY_FALLBACK=0 HOSTED_ONLY_MAX_MODEL_LEN=999999 _hosted_only_proxy_vars 
 _hosted_only_proxy_vars codex
 # The merged config serves the claude alias for both flavors, so the alias knob
 # (and the fingerprint it feeds) is flavor-independent
-[[ "$_hop_aliases" == "claude-sonnet-5-5,rits/meta-models/Muse-Spark-Open-816B-A42B-NVFP4" ]] || fail "codex flavor alias default (merged): $_hop_aliases"
+[[ "$_hop_aliases" == "claude-sonnet-5-5,rits/meta-models/Muse-Spark-Open-816B-A42B-NVFP4,rits/deepseek-ai/DeepSeek-V4.1-Flash-1017" ]] || fail "codex flavor alias default (merged): $_hop_aliases"
 [[ "$_hop_request_timeout" == 180 ]] || fail "request timeout default: $_hop_request_timeout"
 _hosted_only_proxy_vars claude
-[[ "$_hop_aliases" == "claude-sonnet-5-5,rits/meta-models/Muse-Spark-Open-816B-A42B-NVFP4" ]] || fail "claude flavor alias default: $_hop_aliases"
+[[ "$_hop_aliases" == "claude-sonnet-5-5,rits/meta-models/Muse-Spark-Open-816B-A42B-NVFP4,rits/deepseek-ai/DeepSeek-V4.1-Flash-1017" ]] || fail "claude flavor alias default: $_hop_aliases"
 HOSTED_ONLY_ALIAS_MODELS=x,y _hosted_only_proxy_vars claude
 [[ "$_hop_aliases" == "x,y" ]] || fail "HOSTED_ONLY_ALIAS_MODELS not read: $_hop_aliases"
 # The Go side TrimSpace's entries, so a spaced list must match ids here too
@@ -107,11 +107,24 @@ default_alias=$(_hosted_only_proxy_vars claude 2>&1 >/dev/null)
 slot_pinned=$(HOSTED_ONLY_GLM_MODEL=rits/meta-models/Muse-Spark-Open-816B-A42B-NVFP4 HOSTED_ONLY_ALIAS_MODELS=claude-sonnet-5-5 _hosted_only_proxy_vars codex 2>&1 >/dev/null)
 [[ "$slot_pinned" != *"without rits/meta-models/Muse-Spark-Open"* ]] || fail "a slot pin of the retired id must not warn: $slot_pinned"
 _hosted_only_proxy_vars claude   # the probes ran in subshells: restore the globals
+# A carried-over DEEPSEEK_MODEL pin of the retired id (the slot default until
+# the retirement) warns: the gateway dropped the id, so the pin keeps the
+# fallback + vision slot on borrowed time (hosted-only-review, dotfiles#671)
+retire_pin=$(HOSTED_ONLY_DEEPSEEK_MODEL=rits/deepseek-ai/DeepSeek-V4.1-Flash-1017 _hosted_only_proxy_vars claude 2>&1 >/dev/null)
+[[ "$retire_pin" == *"hosted catalog has dropped"* ]] || fail "retired-id slot pin warning missing: $retire_pin"
+[[ "$retire_pin" != *"without rits/deepseek-ai/DeepSeek-V4.1-Flash-1017"* ]] || fail "a slot pin of the retired id must not fire the alias-list warning: $retire_pin"
+retire_default=$(_hosted_only_proxy_vars claude 2>&1 >/dev/null)
+[[ "$retire_default" != *"hosted catalog has dropped"* ]] || fail "the default pair must not warn about the retired id: $retire_default"
+# The swap-window GLM_MODEL pin of the retired id resolves to a non-degenerate
+# pair (primary = dropped id) and must warn too — the degenerate-pair message
+# no longer catches it now the fallback default is a different id
+retire_glm_pin=$(HOSTED_ONLY_GLM_MODEL=rits/deepseek-ai/DeepSeek-V4.1-Flash-1017 _hosted_only_proxy_vars claude 2>&1 >/dev/null)
+[[ "$retire_glm_pin" == *"primary slot is pinned to rits/deepseek-ai/DeepSeek-V4.1-Flash-1017"* ]] || fail "retired-id primary-slot pin warning missing: $retire_glm_pin"
 # An id that IS a slot is served as itself, never as an alias of the primary: the
 # Go side drops it from the alias set, and so must the launcher (config.yaml,
 # fingerprint and the slot mapping all read this list)
 slot_alias=$(HOSTED_ONLY_DEEPSEEK_MODEL=rits/meta-models/Muse-Spark-Open-816B-A42B-NVFP4 zsh -c "source '$repo/scripts/hosted-only-proxy.zsh'; _hosted_only_proxy_vars claude 2>/dev/null; print -r -- \"\$_hop_aliases\"")
-[[ "$slot_alias" == "claude-sonnet-5-5" ]] || fail "a slot pinned to the retired Muse id must drop it from the aliases: $slot_alias"
+[[ "$slot_alias" == "claude-sonnet-5-5,rits/deepseek-ai/DeepSeek-V4.1-Flash-1017" ]] || fail "a slot pinned to the retired Muse id must drop it (and only it) from the aliases: $slot_alias"
 # A pre-swap DEEPSEEK_MODEL pin of the old fallback default now equals the
 # primary; a degenerate pair kills the outage fallback and vision reroute, so
 # the launcher says so instead of silently serving one model in both slots
@@ -125,6 +138,11 @@ _hosted_only_proxy_vars codex   # the probe ran in subshells: restore the parent
 [[ "$(_hop_slot_model rits/meta-models/Muse-Spark-Open-816B-A42B-NVFP4)" == "$_hop_glm" ]] || fail "legacy pin not mapped to the primary slot: $(_hop_slot_model rits/meta-models/Muse-Spark-Open-816B-A42B-NVFP4)"
 [[ "$(_hop_slot_model claude-sonnet-5-5)" == "$_hop_glm" ]] || fail "claude alias pin not mapped to the primary slot"
 [[ "$(_hop_slot_model "$_hop_deepseek")" == "$_hop_deepseek" ]] || fail "a slot id must pass through unchanged: $(_hop_slot_model "$_hop_deepseek")"
+# Short names resolve to their slots through every selector (same mapping as
+# the safeguards judge resolver), not just there (Copilot review, dotfiles#671)
+[[ "$(_hop_slot_model glm)" == "$_hop_glm" ]] || fail "glm short name must resolve to the primary slot"
+[[ "$(_hop_slot_model deepseek)" == "$_hop_deepseek" ]] || fail "deepseek short name must resolve to the fallback slot"
+[[ "$(_hop_slot_model inkling)" == "$_hop_deepseek" ]] || fail "inkling short name must resolve to the fallback slot"
 HOSTED_ONLY_REQUEST_TIMEOUT=99 _hosted_only_proxy_vars claude
 [[ "$_hop_request_timeout" == 99 ]] || fail "HOSTED_ONLY_REQUEST_TIMEOUT not read: $_hop_request_timeout"
 _hosted_only_proxy_vars codex
@@ -208,6 +226,10 @@ for fn in claude-hosted-only claude-glm-hybrid claude-glm-only claude-hosted-onl
     (( $+functions[$fn] )) || fail "missing function $fn"
 done
 [[ "$(whence -f claude-glm-hybrid)" == *claude-hosted-only* ]] || fail "claude-glm-hybrid is not an alias of claude-hosted-only"
+# Short names resolve through the launcher's ref builder too (Copilot review, dotfiles#671)
+[[ "$(_claude_hosted_ref inkling "$_hop_glm" "$_hop_deepseek")" == "${_hop_deepseek}[1m]" ]] || fail "inkling short name must resolve in _claude_hosted_ref"
+[[ "$(_claude_hosted_ref deepseek "$_hop_glm" "$_hop_deepseek")" == "${_hop_deepseek}[1m]" ]] || fail "deepseek short name must resolve in _claude_hosted_ref"
+[[ "$(_claude_hosted_ref glm "$_hop_glm" "$_hop_deepseek")" == "${_hop_glm}[1m]" ]] || fail "glm short name must resolve in _claude_hosted_ref"
 
 # Claude launcher: CLAUDE_CODE_MAX_RETRIES in settings env (default 3, knob override)
 _hosted_only_proxy_ensure() { _hosted_only_proxy_vars "$1"; }
@@ -265,14 +287,14 @@ typeset -g _hop_deepseek=OLD/INTERACTIVE/RESIDUE _hop_glm=OLD/INTERACTIVE/GLM
 got=$(HOSTED_ONLY_DEEPSEEK_MODEL=NEW/DEEPSEEK _hosted_only_safeguards_judge)
 [[ "$got" == NEW/DEEPSEEK ]] || fail "judge must follow a changed slot knob over stale _hop_deepseek: $got"
 got=$(_hosted_only_safeguards_judge)
-[[ "$got" == rits/deepseek-ai/DeepSeek-V4.1-Flash-1017 ]] || fail "cleared slot knob must fall to the built-in default, not stale _hop_deepseek: $got"
-[[ "$got" == "${HOSTED_ONLY_DEEPSEEK_MODEL:-${GLM_HYBRID_DEEPSEEK_MODEL:-rits/deepseek-ai/DeepSeek-V4.1-Flash-1017}}" ]] || fail "judge default must equal _claude_enmaas_deepseek_id's chain (routes and judge move together): $got"
+[[ "$got" == rits/thinkingmachines/Inkling-2-Small ]] || fail "cleared slot knob must fall to the built-in default, not stale _hop_deepseek: $got"
+[[ "$got" == "${HOSTED_ONLY_DEEPSEEK_MODEL:-${GLM_HYBRID_DEEPSEEK_MODEL:-rits/thinkingmachines/Inkling-2-Small}}" ]] || fail "judge default must equal _claude_enmaas_deepseek_id's chain (routes and judge move together): $got"
 got=$(HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL=glm _hosted_only_safeguards_judge)
 [[ "$got" == rits/zai-org/glm-5-3 ]] || fail "short-name glm must resolve the built-in default slot, not stale _hop_glm: $got"
 # the shared-env entry the EnMaaS controller exports: same immunity inside
 # the command-substitution subshell where the residue lives in production
 got=$(_hosted_only_go_shared_env > /dev/null; print -r -- "${${_hog_shared[(r)HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL=*]}#*=}")
-[[ "$got" == rits/deepseek-ai/DeepSeek-V4.1-Flash-1017 ]] || fail "shared-env judge entry must ignore stale _hop_ residue: $got"
+[[ "$got" == rits/thinkingmachines/Inkling-2-Small ]] || fail "shared-env judge entry must ignore stale _hop_ residue: $got"
 unset _hop_deepseek _hop_glm
 
 print -r -- "ok hosted-only-proxy"

@@ -3,7 +3,7 @@
 # proxy (cached pinned deps, UV_OFFLINE=1) against a loopback fake gateway, with
 # a stub `codex` that records what the launcher hands it. Asserts the launcher's
 # -c overrides replace T3's direct-to-gateway launchArgs, the generated model
-# catalog, and what the gateway actually receives for GLM, DeepSeek and GPT ids.
+# catalog, and what the gateway actually receives for GLM, the fallback slot and GPT ids.
 emulate -LR zsh
 export ENMAAS_TEST_REPO="${0:A:h:h}"
 python3 - <<'PY'
@@ -19,7 +19,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 GLM = 'rits/zai-org/glm-5-3'
-DS = 'rits/deepseek-ai/DeepSeek-V4.1-Flash-1017'
+DS = 'rits/thinkingmachines/Inkling-2-Small'  # the fallback slot since the 2026-12-15 DeepSeek retirement
 records = []
 
 

@@ -6,12 +6,16 @@
 # only.
 #
 # Hosted-only = EnMaaS-hosted free models only: GLM 5.3 (the stronger agentic
-# coder, preferred first: Artificial Analysis Coding Agent Index 48.9 vs 46.3,
-# Terminal-Bench 4.0 41.9 vs 26.8; text-only) and DeepSeek V4.1 Flash (multimodal,
-# 1M context) as the fallback and vision target. The 2026-11-14 swap put
-# DeepSeek primary with Muse Spark Open as the fallback; the 2026-11-16 revert
-# restored this pair and kept Muse as a retired alias. Codex's auto-review and Claude Code's
-# auto-mode classifier send their review request to the same endpoint as the
+# coder, preferred first: Artificial Analysis Coding Agent Index 48.9; text-only)
+# and Inkling 2 Small (multimodal, 1M context) as the fallback and vision target
+# since the 2026-12-15 DeepSeek retirement (the gateway's hosted catalog dropped
+# DeepSeek V4.1 Flash; of the remaining image-capable hosted models Inkling is
+# the stronger coder and perceiver — see the slot comment in
+# _hosted_only_proxy_vars). History: the 2026-11-14 swap put DeepSeek primary
+# with Muse Spark Open as the fallback; the 2026-11-16 revert restored GLM
+# primary and kept Muse as a retired alias; DeepSeek joins it as one now.
+# Codex's auto-review and Claude Code's auto-mode classifier send their review
+# request to the same endpoint as the
 # main model, so one local endpoint routes by model id and every tier, reviewer
 # and helper call stays on the two hosted models (no paid side-channel calls,
 # no OpenAI key). One shared proxy serves BOTH client flavors (#599): each
@@ -53,7 +57,8 @@
 # _hosted_only_go_env below.
 #
 # History: a "GLM hybrid" mode once added an OpenAI reviewer (gpt-6-luna) to
-# this proxy. DeepSeek V4.1 Flash (fallback slot) covers reviewer, classifier and
+# this proxy. The fallback slot (Inkling 2 Small since 2026-12-15; DeepSeek
+# V4.1 Flash before it) covers reviewer, classifier and
 # vision inside hosted-only (GLM 5.3 holds the primary), so that mode is retired;
 # its old names are aliases. The
 # LiteLLM impl (HOSTED_ONLY_PROXY_IMPL=litellm / LLM_PROXY_IMPL=litellm) was
@@ -146,13 +151,22 @@ _hosted_only_proxy_vars() {
         _hop_impl=go
     }
     # Slot names, not model names: the "GLM" slot is the PRIMARY, the
-    # "DeepSeek" slot the FALLBACK + vision target. GLM 5.3 holds the primary
-    # (Artificial Analysis' Coding Agent Index: 48.9 vs DeepSeek's 46.3) and
-    # DeepSeek V4.1 Flash the fallback, which must accept images because GLM
+    # "DeepSeek" slot the FALLBACK + vision target (name kept for knob
+    # compatibility; every id below it is fair game). GLM 5.3 holds the primary
+    # (Artificial Analysis' Coding Agent Index: 48.9); Inkling 2 Small holds
+    # the fallback (2026-12-15): the gateway's hosted catalog dropped
+    # DeepSeek V4.1 Flash (docs first, catalog to follow), and of the two
+    # remaining image-capable hosted models Inkling is the stronger coder
+    # (DeepSWE 72.1 vs Muse's 60.0, FrontierCode 25.4 vs 7.6) and the stronger
+    # perceiver (PerceptionBench 64.7 vs 44.1, ScreenSpot Pro 83.8) — while
+    # Muse always reasons before answering AND the gateway emits malformed
+    # JSON (raw newlines) for its thinking blocks, which strict parsers on the
+    # Anthropic wire reject. The fallback must accept images because GLM
     # answers 400 to them and the vision reroute sends those requests here.
-    # 2026-11-14 swap / 2026-11-16 revert both needed only these two ids.
+    # 2026-11-14 swap / 2026-11-16 revert / 2026-12-15 DeepSeek retirement all
+    # needed only these two ids.
     typeset -g _hop_glm="$(_hosted_only_knob GLM_MODEL "${GLM_HYBRID_MODEL:-rits/zai-org/glm-5-3}")"
-    typeset -g _hop_deepseek="$(_hosted_only_knob DEEPSEEK_MODEL rits/deepseek-ai/DeepSeek-V4.1-Flash-1017)"
+    typeset -g _hop_deepseek="$(_hosted_only_knob DEEPSEEK_MODEL rits/thinkingmachines/Inkling-2-Small)"
     typeset -g _hop_vision_fallback="$(_hosted_only_knob VISION_FALLBACK 1)"
     typeset -g _hop_limit_rewrite="$(_hosted_only_knob LIMIT_REWRITE 1)"
     typeset -g _hop_limit_retry="$(_hosted_only_knob RATE_LIMIT_DEFAULT_RETRY_SECONDS 60)"
@@ -164,7 +178,7 @@ _hosted_only_proxy_vars() {
     # 2026-11-20); without a cap T3 holds the thread for the whole window.
     # 3600 (1 h): held threads re-probe hourly; 0 disables the cap.
     typeset -g _hop_limit_reset_max="$(_hosted_only_knob LIMIT_RESET_MAX_SECONDS 3600)"
-    # Model fallback GLM <-> DeepSeek and the outage rewrite it shares knobs
+    # Model fallback GLM <-> fallback slot and the outage rewrite it shares knobs
     # with (both live in the Go binary now). ALIAS_MODELS: ids served from the GLM
     # deployment (claude flavor's claude-sonnet-5-5 alias) that get GLM's vision
     # reroute and fallback target.
@@ -173,11 +187,12 @@ _hosted_only_proxy_vars() {
     # (anthropic) deployment, so both flavors record the same value and the
     # shared fingerprint stays flavor-independent.
     # Muse Spark Open is a LEGACY alias since the 2026-11-16 revert (it held the
-    # fallback for two days): sessions that stored it would otherwise get the
-    # cost guard's 400 "Invalid model name" on continue. The proxy serves it
-    # from the primary slot (GLM); the usage log keeps requested vs served
-    # visible.
-    typeset -g _hop_aliases="$(_hosted_only_knob ALIAS_MODELS claude-sonnet-5-5,rits/meta-models/Muse-Spark-Open-816B-A42B-NVFP4)"
+    # fallback for two days) and DeepSeek V4.1 Flash is one since the 2026-12-15
+    # retirement (the gateway's hosted catalog dropped it): sessions that
+    # stored either id would otherwise get the cost guard's 400 "Invalid model
+    # name" on continue. The proxy serves both from the primary slot (GLM); the
+    # usage log keeps requested vs served visible.
+    typeset -g _hop_aliases="$(_hosted_only_knob ALIAS_MODELS claude-sonnet-5-5,rits/meta-models/Muse-Spark-Open-816B-A42B-NVFP4,rits/deepseek-ai/DeepSeek-V4.1-Flash-1017)"
     # The Go side TrimSpace's every entry, so a spaced list ("a, b") serves both
     # ids; normalize here too, or the alias rows and _hop_slot_model compare
     # against a leading space and never match. This feeds the fingerprint, so the
@@ -207,23 +222,53 @@ _hosted_only_proxy_vars() {
     # notes; days a pruned copy is kept.
     typeset -g _hop_image_budget="$(_hosted_only_knob IMAGE_BUDGET_BYTES 2500000)"
     typeset -g _hop_image_cache_days="$(_hosted_only_knob IMAGE_CACHE_DAYS 1)"
-    # A pin can make the pair degenerate: during the 2026-11-14..16 swap the
-    # primary default was DeepSeek V4.1 Flash, so a HOSTED_ONLY_GLM_MODEL pin
-    # from that window now collides with the fallback default and leaves both
-    # slots holding one id. The proxy then skips the outage fallback and the
-    # vision reroute (rewrite.go checks cfg.GLM != cfg.DeepSeek) with no other
-    # signal, so say it here.
+    # A pin can make the pair degenerate: a HOSTED_ONLY_GLM_MODEL or
+    # HOSTED_ONLY_DEEPSEEK_MODEL pin of the other slot's id (or a carried-over
+    # pin from an older pair) leaves both slots holding one id. The proxy then
+    # skips the outage fallback and the vision reroute (rewrite.go checks
+    # cfg.GLM != cfg.DeepSeek) with no other signal, so say it here.
     if [[ "$_hop_glm" == "$_hop_deepseek" ]]; then
-        print -ru2 -- "hosted-only: GLM and DEEPSEEK slots both resolve to $_hop_glm — pair fallback and vision reroute are off (likely a GLM_MODEL pin carried over from the 2026-11-14..16 swap); set HOSTED_ONLY_GLM_MODEL to the primary model (the EnMaaS flavor reads the same knob: scope it per launch if that side keeps its own id)."
+        print -ru2 -- "hosted-only: GLM and DEEPSEEK slots both resolve to $_hop_glm — pair fallback and vision reroute are off; pin the slots to distinct ids (the EnMaaS flavor reads the same knob: scope it per launch if that side keeps its own id)."
     fi
-    # A long-lived shell can still export the 2026-11-14 alias list (claude-*
-    # plus the retired GLM id). The knob wins over today's default and silently
-    # drops the retired Muse id, whose alias row exists only so stored sessions
+    # A long-lived shell can still export an older alias list (claude-* plus
+    # one retired id). The knob wins over today's default and silently drops
+    # the other retired ids, whose alias rows exist only so stored sessions
     # keep working — they would get the cost guard's 400 on continue. Pinning
-    # that id as a SLOT serves it anyway, so the warning would be wrong there.
+    # a retired id as a SLOT serves it anyway, so the warning would be wrong
+    # there.
     if [[ -n "${HOSTED_ONLY_ALIAS_MODELS-}${GLM_HYBRID_ALIAS_MODELS-}" && "$_hop_aliases" != *Muse-Spark-Open* \
           && "$_hop_glm" != *Muse-Spark-Open* && "$_hop_deepseek" != *Muse-Spark-Open* ]]; then
         print -ru2 -- "hosted-only: ALIAS_MODELS is set without rits/meta-models/Muse-Spark-Open-816B-A42B-NVFP4 — sessions that stored the retired Muse id will get 400 on continue; add it to the list."
+    fi
+    if [[ -n "${HOSTED_ONLY_ALIAS_MODELS-}${GLM_HYBRID_ALIAS_MODELS-}" && "$_hop_aliases" != *DeepSeek-V4.1-Flash* \
+          && "$_hop_glm" != *DeepSeek-V4.1-Flash* && "$_hop_deepseek" != *DeepSeek-V4.1-Flash* ]]; then
+        print -ru2 -- "hosted-only: ALIAS_MODELS is set without rits/deepseek-ai/DeepSeek-V4.1-Flash-1017 — sessions that stored the retired DeepSeek id will get 400 on continue; add it to the list."
+    fi
+    # A carried-over pin of the retired id on EITHER slot is the dangerous
+    # case now (hosted-only-review, dotfiles#671): the DEEPSEEK_MODEL form was
+    # this slot's DEFAULT until the 2026-12-15 retirement, so any long-lived
+    # shell (or T3 provider template) still exporting it pins the fallback +
+    # vision slot — and the safeguards judge and classifier tier that ride the
+    # slot — to an id the gateway has dropped; the GLM_MODEL form is the
+    # 2026-11-14..16 swap-window primary pin, which the old degenerate-pair
+    # message used to catch when it equaled the fallback default and now
+    # silently resolves to a non-degenerate pair with the primary on the
+    # dropped id. It still serves today (/v1/models lags the docs), so say so
+    # instead of failing: unpinned, the slots follow the GLM + Inkling
+    # defaults.
+    local retire_knob="${HOSTED_ONLY_DEEPSEEK_MODEL+HOSTED_ONLY_DEEPSEEK_MODEL}${GLM_HYBRID_DEEPSEEK_MODEL+ GLM_HYBRID_DEEPSEEK_MODEL}"
+    [[ -n "$retire_knob" ]] || retire_knob=HOSTED_ONLY_DEEPSEEK_MODEL
+    if [[ "$_hop_deepseek" == rits/deepseek-ai/DeepSeek-V4.1-Flash-1017 ]]; then
+        print -ru2 -- "hosted-only: the fallback slot is pinned to rits/deepseek-ai/DeepSeek-V4.1-Flash-1017, which the gateway's hosted catalog has dropped (docs first; it still answers today) — unset ${retire_knob# } to follow the default (Inkling 2 Small) before it starts failing."
+    fi
+    # _hosted_only_knob reads BOTH legacy spellings for the primary
+    # (GLM_HYBRID_MODEL as its default carrier, GLM_HYBRID_GLM_MODEL as its
+    # legacy-name fallback), so the recovery text names whichever is set;
+    # the :- fallback covers a value inherited some other way.
+    local retire_glm_knob="${HOSTED_ONLY_GLM_MODEL+HOSTED_ONLY_GLM_MODEL}${GLM_HYBRID_MODEL+ GLM_HYBRID_MODEL}${GLM_HYBRID_GLM_MODEL+ GLM_HYBRID_GLM_MODEL}"
+    [[ -n "$retire_glm_knob" ]] || retire_glm_knob=HOSTED_ONLY_GLM_MODEL
+    if [[ "$_hop_glm" == rits/deepseek-ai/DeepSeek-V4.1-Flash-1017 ]]; then
+        print -ru2 -- "hosted-only: the primary slot is pinned to rits/deepseek-ai/DeepSeek-V4.1-Flash-1017, which the gateway's hosted catalog has dropped (docs first; it still answers today) — unset ${retire_glm_knob# } to follow the default (GLM 5.3) before it starts failing."
     fi
     # The safeguards judge is resolved by the shared-env list's own entry
     # (through the value-only resolver) — never as an export here: this
@@ -238,9 +283,15 @@ _hosted_only_proxy_vars() {
 # A pin of a retired id (or a claude-* alias) is still a real request: the proxy
 # serves aliases from the primary slot, so callers that need an id the upstream
 # catalog actually lists (Codex's generated catalog carries only the two slots)
-# map it onto the primary.
+# map it onto the primary. Short names resolve to their slots too (same mapping
+# as _hosted_only_safeguards_judge): glm -> primary, deepseek|inkling -> fallback,
+# so a short-name pin works through every selector, not just the judge resolver.
 _hop_slot_model() {
     local want="$1" alias
+    case "$want" in
+        (glm) print -r -- "$_hop_glm"; return ;;
+        (deepseek|inkling) print -r -- "$_hop_deepseek"; return ;;
+    esac
     for alias in ${(s:,:)_hop_aliases}; do
         [[ -n "$alias" && "$want" == "$alias" ]] && { print -r -- "$_hop_glm"; return }
     done
@@ -377,7 +428,7 @@ _hosted_only_safeguards_judge() {
     # chain is identical there too. Judge default and route slots therefore
     # move together by construction.
     local glm="${HOSTED_ONLY_GLM_MODEL:-${GLM_HYBRID_MODEL:-rits/zai-org/glm-5-3}}"
-    local ds="${HOSTED_ONLY_DEEPSEEK_MODEL:-${GLM_HYBRID_DEEPSEEK_MODEL:-rits/deepseek-ai/DeepSeek-V4.1-Flash-1017}}"
+    local ds="${HOSTED_ONLY_DEEPSEEK_MODEL:-${GLM_HYBRID_DEEPSEEK_MODEL:-rits/thinkingmachines/Inkling-2-Small}}"
     local v="${HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL-$ds}"
     # ^ single dash, NOT ":-": the resolver EXPORTS its empty answer for the
     # off values, and ":-" treats exported-empty as unset — re-resolving
@@ -389,7 +440,7 @@ _hosted_only_safeguards_judge() {
     case "$v" in
         (none|off) v="" ;;
         (glm) v="$glm" ;;
-        (deepseek) v="$ds" ;;
+        (deepseek|inkling) v="$ds" ;;
     esac
     export HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL="$v"
     print -r -- "$v"

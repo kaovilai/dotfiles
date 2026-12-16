@@ -10,9 +10,10 @@ import (
 // The web-search decision is per rits/ id, not per slot: every model the proxy
 // serves gets exactly one of the two behaviors — the Parallel-injected function
 // tool (shim on, upstream ignores the hosted tool) or the strip + "no web
-// search" note (shim off, or no verdict). Muse Spark, the fallback slot since
-// the 2026-11-14 pair swap, is a rits/ id like the primary, so it is covered by
-// the same path; a Claude id behind the gateway keeps its native search.
+// search" note (shim off, or no verdict). Whichever rits/ id holds the fallback
+// slot (Inkling 2 Small since the 2026-12-15 DeepSeek retirement; the pair
+// below is a deliberate clone, not the launcher default) is covered by the same
+// per-id path; a Claude id behind the gateway keeps its native search.
 func TestSearchHandlingCoversEveryServedModel(t *testing.T) {
 	a, cfg := shimApp(t, &stubUpstream{t: t, dialect: "anthropic"}, true)
 	cfg.Aliases = map[string]struct{}{

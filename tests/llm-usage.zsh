@@ -1320,7 +1320,7 @@ PY
 # fleet pull state machine: scripted exports against the module (watermark, eid identity,
 # revision replace, backfill stop) — deterministic, no subprocess timing
 python3 - "$usage" "$tmp" <<'PY' || fail "fleet state machine"
-import importlib.machinery, importlib.util, glob, json, os, sys, tempfile, time
+import datetime as dt, importlib.machinery, importlib.util, glob, json, os, sys, tempfile, time
 usage, tmp = sys.argv[1:3]
 os.environ["LLM_USAGE_DIR"] = os.path.join(tmp, "fsm")
 os.environ["LLM_USAGE_FLEET"] = "p1=local:/nonexistent"  # transport unused: fleet_pull is scripted below
@@ -1355,6 +1355,27 @@ muse_alias = {"requested": "rits/meta-models/Muse-Spark-Open-816B-A42B-NVFP4", "
 assert mod.reroute_kind(ev(mod.PAIR_REVERT_T + 60, **muse_alias)) == "alias"
 assert mod.reroute_kind(ev(mod.PAIR_REVERT_T - 60, **muse_alias)) == "vision"
 assert mod.reroute_kind(ev(mod.PAIR_REVERT_T + 60, port="4146", **muse_alias)) == "vision"
+# the retired DeepSeek id is an alias of the GLM primary on hosted-only ports
+# after the 2026-12-15 retirement; before it DeepSeek was a served slot (the
+# fallback), so the same move was the vision reroute — same shape as Muse
+ds_alias = {"requested": "rits/deepseek-ai/DeepSeek-V4.1-Flash-1017", "served": "rits/zai-org/glm-5-3"}
+# FIXED timestamps around the retirement commit's exact committer instant
+# (6324b73, 2026-12-14T23:45:00Z) — offsets from the constant would pass with
+# any nearby cutoff; these pin the boundary (CodeRabbit review, dotfiles#671).
+retire_t = dt.datetime(2026, 12, 14, 23, 45, 0, tzinfo=dt.timezone.utc).timestamp()
+assert mod.reroute_kind(ev(retire_t, **ds_alias)) == "alias"
+assert mod.reroute_kind(ev(retire_t - 1, **ds_alias)) == "vision"
+assert mod.reroute_kind(ev(retire_t + 25, **ds_alias)) == "alias"
+assert mod.reroute_kind(ev(retire_t, port="4146", **ds_alias)) == "vision"
+# the new pair's own vision reroute: GLM -> Inkling on the hosted-only ports
+glm_inkling = {"requested": "rits/zai-org/glm-5-3", "served": "rits/thinkingmachines/Inkling-2-Small"}
+assert mod.reroute_kind(ev(retire_t, **glm_inkling)) == "vision"
+# a stored DeepSeek session whose alias resolution carries an image moves on to
+# the fallback slot and reports vision, not alias
+ds_inkling = {"requested": "rits/deepseek-ai/DeepSeek-V4.1-Flash-1017", "served": "rits/thinkingmachines/Inkling-2-Small"}
+assert mod.reroute_kind(ev(retire_t, **ds_inkling)) == "vision"
+# the constant itself must equal the commit's committer timestamp
+assert mod.PAIR_DEEPSEEK_RETIRE_T == retire_t, mod.PAIR_DEEPSEEK_RETIRE_T
 
 # eid identity: `start` (ms precision, both writers emit it) separates same-second requests;
 # a transcript message `id` is the identity and must not depend on token counts (usage grows while streaming)

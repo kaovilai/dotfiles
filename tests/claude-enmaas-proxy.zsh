@@ -174,7 +174,7 @@ def request(model, **extra):
           headers={'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json', 'anthropic-version': '2023-06-01'})
     return urllib.request.urlopen(req, timeout=25)
 impl = os.environ['ENMAAS_TEST_IMPL']
-native = ['claude-sonnet-5-5', 'rits/zai-org/glm-5-3', 'rits/deepseek-ai/DeepSeek-V4.1-Flash-1017']
+native = ['claude-sonnet-5-5', 'rits/zai-org/glm-5-3', 'rits/thinkingmachines/Inkling-2-Small']
 translated = ['offline-chat', 'offline-responses', 'gpt-6-luna']
 for model in native + translated:
     with request(model) as r: data = json.load(r)
@@ -287,7 +287,7 @@ exit $result
                 assert r['version'], r
         expected = {'claude-sonnet-5-5': '/v1/messages',
                     'rits/zai-org/glm-5-3': '/v1/messages',
-                    'rits/deepseek-ai/DeepSeek-V4.1-Flash-1017': '/v1/messages'}
+                    'rits/thinkingmachines/Inkling-2-Small': '/v1/messages'}
         # Each model must reach the gateway on ITS dialect's endpoint, never
         # with a Messages body (the translators bridge the non-Anthropic ones).
         expected.update({'offline-chat': '/v1/chat/completions', 'offline-responses': '/v1/responses',

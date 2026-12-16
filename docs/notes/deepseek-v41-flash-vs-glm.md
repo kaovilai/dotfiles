@@ -1,5 +1,10 @@
 # DeepSeek-V4.1-Flash-1017 vs GLM-5.3 on EnMaaS
 
+> **2026-12-15: DeepSeek V4.1 Flash left the gateway's hosted catalog** (harness-configs
+> docs first; `/v1/models` lagged). It is now a retired alias served from the GLM primary;
+> Inkling 2 Small holds the fallback + vision slot. This note stays as the historical probe
+> record for the 2026-10-21 comparison.
+
 Probed live 2026-10-21 (user over monthly $ cap). Gateway `$ENMAAS_API_BASE_URL`; messages = `x-api-key` at root, responses/chat = Bearer at `/v1`. Probe scripts: `/tmp/dsprobe/` (scratch, wiped on reboot). Models: `rits/deepseek-ai/DeepSeek-V4.1-Flash-1017` (DS), `rits/zai-org/glm-5-3` (GLM).
 
 ## Probe table
