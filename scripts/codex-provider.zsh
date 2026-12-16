@@ -244,7 +244,7 @@ typeset main="$(_hop_slot_model "${HOSTED_ONLY_MODEL:-$_hop_glm}")"
 # the catalog names the primary for both generation and review. The mapping is
 # kept for session compatibility; say so when it fired for an explicit pin.
 typeset -i _hop_review_alias_pin=0
-if [[ -n "${HOSTED_ONLY_REVIEW_MODEL-}" ]]; then
+if [[ -n "${HOSTED_ONLY_REVIEW_MODEL-}" && "$HOSTED_ONLY_REVIEW_MODEL" == rits/* ]]; then
     for _hop_review_alias in ${(s:,:)_hop_aliases}; do
         [[ "$HOSTED_ONLY_REVIEW_MODEL" == "$_hop_review_alias" ]] && _hop_review_alias_pin=1 && break
     done
@@ -252,8 +252,9 @@ fi
 if (( _hop_review_alias_pin )); then
     print -ru2 -- "codex-provider: HOSTED_ONLY_REVIEW_MODEL=$HOSTED_ONLY_REVIEW_MODEL is a retired alias served from the primary — auto-review runs as $_hop_glm, not the model the pin names; pin the fallback id ($ds) to choose that reviewer."
 fi
-# Short-name pins (glm) and slot ids are deliberate selections of the primary
-# and must not warn: only retired ALIAS ids silently changed meaning
+# Short-name pins (glm), slot ids, and claude-* aliases (which have always
+# meant the primary) are deliberate selections and must not warn: only
+# RETIRED rits/ model ids silently changed meaning with the retirement
 # (hosted-only-review, dotfiles#671).
 # Both hosted models serve the same window on EnMaaS (vLLM max_model_len
 # 1048576; verified 2026-11-05: GLM took 300k and 900k prompts, 1.1M answered
