@@ -115,6 +115,11 @@ retire_pin=$(HOSTED_ONLY_DEEPSEEK_MODEL=rits/deepseek-ai/DeepSeek-V4.1-Flash-101
 [[ "$retire_pin" != *"without rits/deepseek-ai/DeepSeek-V4.1-Flash-1017"* ]] || fail "a slot pin of the retired id must not fire the alias-list warning: $retire_pin"
 retire_default=$(_hosted_only_proxy_vars claude 2>&1 >/dev/null)
 [[ "$retire_default" != *"hosted catalog has dropped"* ]] || fail "the default pair must not warn about the retired id: $retire_default"
+# The swap-window GLM_MODEL pin of the retired id resolves to a non-degenerate
+# pair (primary = dropped id) and must warn too — the degenerate-pair message
+# no longer catches it now the fallback default is a different id
+retire_glm_pin=$(HOSTED_ONLY_GLM_MODEL=rits/deepseek-ai/DeepSeek-V4.1-Flash-1017 _hosted_only_proxy_vars claude 2>&1 >/dev/null)
+[[ "$retire_glm_pin" == *"primary slot is pinned to rits/deepseek-ai/DeepSeek-V4.1-Flash-1017"* ]] || fail "retired-id primary-slot pin warning missing: $retire_glm_pin"
 # An id that IS a slot is served as itself, never as an alias of the primary: the
 # Go side drops it from the alias set, and so must the launcher (config.yaml,
 # fingerprint and the slot mapping all read this list)
