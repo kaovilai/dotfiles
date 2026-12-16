@@ -281,7 +281,7 @@ and `scripts/llm-usage`. Read `docs/notes/hosted-only-go-proxy.md` and
 
 ### Catalogs and rollout
 
-- Codex catalog shape versions (`shape1` → `shape4`) bump whenever entry **content**
+- Codex catalog shape versions (`shape1` → `shape5`) bump whenever entry **content**
   changes, not just the ids — otherwise a mislabeled cache from an intermediate revision
   survives the revert. Each flavor labels its own pair (both catalogs are GLM 5.3
   text-only + the fallback slot).
