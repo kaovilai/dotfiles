@@ -236,6 +236,14 @@ typeset ds="${_hop_deepseek:-${HOSTED_ONLY_DEEPSEEK_MODEL:-${GLM_HYBRID_DEEPSEEK
 # carries the two slots, so map such pins onto the primary instead of failing.
 typeset reviewer="$(_hop_slot_model "${HOSTED_ONLY_REVIEW_MODEL:-$ds}")"
 typeset main="$(_hop_slot_model "${HOSTED_ONLY_MODEL:-$_hop_glm}")"
+# A REVIEW_MODEL pin that normalized onto the primary silently changes whom an
+# explicit reviewer delegates to (CodeRabbit review, dotfiles#671): a full
+# DeepSeek id pinned before the retirement picked the fallback judge, and now
+# the catalog names the primary for both generation and review. The mapping is
+# kept for session compatibility; say so when it fired for an explicit pin.
+if [[ -n "${HOSTED_ONLY_REVIEW_MODEL-}" && "$HOSTED_ONLY_REVIEW_MODEL" != "$reviewer" && "$reviewer" == "$_hop_glm" ]]; then
+    print -ru2 -- "codex-provider: HOSTED_ONLY_REVIEW_MODEL=$HOSTED_ONLY_REVIEW_MODEL is a retired alias served from the primary — auto-review runs as $_hop_glm, not the model the pin names; pin the fallback id ($ds) to choose that reviewer."
+fi
 # Both hosted models serve the same window on EnMaaS (vLLM max_model_len
 # 1048576; verified 2026-11-05: GLM took 300k and 900k prompts, 1.1M answered
 # 400 "maximum context length is 1048576 tokens").

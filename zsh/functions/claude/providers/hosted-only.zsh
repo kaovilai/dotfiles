@@ -110,6 +110,15 @@ _claude_hosted_launch() (
                 if (( ! ok )); then
                     print -ru2 -- "claude-hosted-only: HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL=$judge is not a served model (primary, fallback or alias); safeguards review stays client-side until the id is a route entry."
                     export HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL=""
+                elif [[ "$judge" != "$_hop_glm" && "$judge" != "$_hop_deepseek" ]]; then
+                    # A retired alias the route table still serves (CodeRabbit
+                    # review, dotfiles#671): the gate accepts it, but the proxy
+                    # resolves aliases to the PRIMARY — a judge pinned as the
+                    # full DeepSeek id before the retirement silently reviews
+                    # as GLM now, and the fail-closed matrix never sees it (it
+                    # answers, just as the wrong model). Say so: the pin is
+                    # honored for compatibility, not as a reviewer choice.
+                    print -ru2 -- "claude-hosted-only: HOSTED_ONLY_SAFEGUARDS_CLASSIFIER_MODEL=$judge is a retired alias served from the primary ($_hop_glm) — the judge answers as $_hop_glm, not as the model the pin names; pin the fallback id ($_hop_deepseek) to choose that judge."
                 fi
             fi
         fi
