@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -18,26 +19,52 @@ import (
 // went away. Before the fix every early close counted as an upstream 502,
 // doubled the outage streak, and the escalating retry-after answers stalled
 // the very client that caused them (freefall brain runs, dotfiles#672).
+//
+// The same classification lives in all three stream paths; each gets its own
+// cancel case (native, safeguards-enabled, translated), plus a control where
+// the UPSTREAM dies mid-frame while the client stays connected — that one must
+// keep the 502 + streak treatment.
 func TestClientDisconnectIs499AndDoesNotBumpOutage(t *testing.T) {
+	const (
+		glmFrames = "event: message_start\n" +
+			`data: {"type":"message_start","message":{"id":"m","model":"glm"}}` + "\n\n"
+		chatFrames = `data: {"id":"c","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"x"}}]}` + "\n\n"
+	)
 	for _, tc := range []struct {
-		name    string
-		holdUp  bool // upstream holds the stream open (client cancels mid-read)
-		wantSt  int
-		wantMsg string
-		wantCnt int
+		name       string
+		holdUp     bool   // upstream holds the stream open (client cancels mid-read)
+		clientDrop bool   // the CLIENT cancels; false = it reads to EOF instead
+		dialect    string // glm's route dialect: anthropic (native/safeguards) or openai (translated)
+		safeguards bool   // request carries the safeguards field (streamSafeguarded)
+		frames     string
+		wantSt     int
+		wantMsg    string
+		wantCnt    int
 	}{
-		{name: "client cancels", holdUp: true, wantSt: 499, wantMsg: "client disconnected", wantCnt: 0},
-		{name: "upstream cut", holdUp: false, wantSt: 502, wantMsg: "upstream stream interrupted", wantCnt: 1},
+		{name: "client cancels", holdUp: true, clientDrop: true, dialect: "anthropic", frames: glmFrames,
+			wantSt: 499, wantMsg: "client disconnected", wantCnt: 0},
+		{name: "upstream cut", holdUp: false, clientDrop: false, dialect: "anthropic", frames: glmFrames,
+			wantSt: 502, wantMsg: "upstream stream interrupted", wantCnt: 1},
+		{name: "client cancels, safeguards enabled", holdUp: true, clientDrop: true, dialect: "anthropic", safeguards: true, frames: glmFrames,
+			wantSt: 499, wantMsg: "client disconnected", wantCnt: 0},
+		{name: "client cancels, translated stream", holdUp: true, clientDrop: true, dialect: "openai", frames: chatFrames,
+			wantSt: 499, wantMsg: "client disconnected", wantCnt: 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := classifierHarness(t, "")
 			h.app.cfg.Routes = nil // hosted-only flavor: same dialect, no translator
 			glm := h.app.cfg.GLM
+			if tc.safeguards {
+				// The judge rides the fallback slot; the upstream stub answers
+				// every path, so the servability probe succeeds. The turn has
+				// no tool call, so no verdict is ever injected — the cancel
+				// lands while the pump is still reading frames.
+				h.app.cfg.SafeguardsClassifierModel = h.app.cfg.DeepSeek
+			}
 
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("content-type", "text/event-stream")
-				_, _ = w.Write([]byte("event: message_start\n" +
-					`data: {"type":"message_start","message":{"id":"m","model":"glm"}}` + "\n\n"))
+				_, _ = w.Write([]byte(tc.frames))
 				if f, ok := w.(http.Flusher); ok {
 					f.Flush()
 				}
@@ -54,7 +81,7 @@ func TestClientDisconnectIs499AndDoesNotBumpOutage(t *testing.T) {
 			route := func(name, dialect string) map[string]any {
 				return map[string]any{"model_name": name, "litellm_params": map[string]any{"model": dialect + "/" + name, "api_base": upstream.URL}}
 			}
-			doc := map[string]any{"model_list": []any{route(glm, "anthropic")},
+			doc := map[string]any{"model_list": []any{route(glm, tc.dialect)},
 				"general_settings": map[string]any{"master_key": "x"}}
 			path := filepath.Join(t.TempDir(), "routes.json")
 			if err := os.WriteFile(path, marshal(doc), 0o600); err != nil {
@@ -70,8 +97,10 @@ func TestClientDisconnectIs499AndDoesNotBumpOutage(t *testing.T) {
 			t.Cleanup(srv.Close)
 
 			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
 			req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/v1/messages",
-				strings.NewReader(`{"model":"`+glm+`","max_tokens":16,"stream":true,"messages":[{"role":"user","content":"hi"}]}`))
+				strings.NewReader(`{"model":"`+glm+`","max_tokens":16,"stream":true,"messages":[{"role":"user","content":"hi"}]`+
+					map[bool]string{true: `,"safeguards":[{"type":"dangerous_tool_use","classifier_context":{"v":1}}]}`, false: ""}[tc.safeguards]+`}`))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -82,12 +111,19 @@ func TestClientDisconnectIs499AndDoesNotBumpOutage(t *testing.T) {
 			if err != nil {
 				t.Fatalf("request failed before any bytes: %v", err)
 			}
-			buf := make([]byte, 512)
-			if _, err := resp.Body.Read(buf); err != nil && !tc.holdUp {
-				t.Fatalf("expected the first frame to arrive: %v", err)
+			if tc.clientDrop {
+				buf := make([]byte, 512)
+				_, _ = resp.Body.Read(buf)
+				cancel() // the caller goes away mid-stream
+				_ = resp.Body.Close()
+			} else {
+				// Control: the client stays connected; the upstream cut ends
+				// the stream on its own. Cancelling here would race the
+				// classification (a client cancel observed before the cut
+				// reads as 499), so read to EOF instead.
+				_, _ = io.Copy(io.Discard, resp.Body)
+				_ = resp.Body.Close()
 			}
-			cancel() // the caller goes away mid-stream
-			_ = resp.Body.Close()
 
 			// The usage event is written after the handler returns; the
 			// harness's lastUsageEvent fatals on an empty log, so poll
@@ -109,7 +145,7 @@ func TestClientDisconnectIs499AndDoesNotBumpOutage(t *testing.T) {
 				t.Fatalf("status = %d, want %d; event: %v", got, tc.wantSt, ev)
 			}
 			if msg, _ := ev["error"].(string); !strings.Contains(msg, tc.wantMsg) {
-				t.Fatalf("message = %q, want it to contain %q", msg, tc.wantMsg)
+				t.Fatalf("error = %q, want it to contain %q; event: %v", msg, tc.wantMsg, ev)
 			}
 			h.app.outages.mu.Lock()
 			streak := h.app.outages.streaks[glm].count
@@ -119,7 +155,7 @@ func TestClientDisconnectIs499AndDoesNotBumpOutage(t *testing.T) {
 			}
 			retry, _ := asInt(ev["retry_after"])
 			if tc.wantCnt == 0 && retry != 0 {
-				t.Fatalf("a client disconnect must not carry retry-after: %v", ev)
+				t.Fatalf("a client disconnect must not carry retry_after: %v", ev)
 			}
 		})
 	}
