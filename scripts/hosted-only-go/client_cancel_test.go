@@ -184,3 +184,139 @@ func pollUsageEvent(t *testing.T) map[string]any {
 	}
 	return ev
 }
+
+// The buffered non-stream path classifies a client cancel the same way
+// (dotfiles#672 review: freefall's safety decider and speech-to-text calls
+// are non-streaming, and a stopped task aborts them mid-body).
+func TestClientDisconnectNonStreamIs499AndDoesNotBumpOutage(t *testing.T) {
+	h := classifierHarness(t, "")
+	h.app.cfg.Routes = nil
+	glm := h.app.cfg.GLM
+	// Headers + a partial body, then hold: the proxy is INSIDE io.ReadAll
+	// (the buffered non-stream path this test targets) when the client aborts.
+	release := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("content-type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"m","type":"message","content":[{"type":"text","text":"par`))
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		<-release
+	}))
+	// One cleanup, release BEFORE Close, or Close deadlocks against the
+	// handler parked on release (LIFO would otherwise run Close first).
+	t.Cleanup(func() { close(release); upstream.Close() })
+	route := func(name, dialect string) map[string]any {
+		return map[string]any{"model_name": name, "litellm_params": map[string]any{"model": dialect + "/" + name, "api_base": upstream.URL}}
+	}
+	doc := map[string]any{"model_list": []any{route(glm, "anthropic")},
+		"general_settings": map[string]any{"master_key": "x"}}
+	path := filepath.Join(t.TempDir(), "routes.json")
+	if err := os.WriteFile(path, marshal(doc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	routes, err := loadRouteTable(path, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.app.cfg.Routes = routes
+
+	srv := httptest.NewServer(h.app)
+	t.Cleanup(srv.Close)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/v1/messages",
+		strings.NewReader(`{"model":"`+glm+`","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("x-api-key", h.app.cfg.Token)
+	req.Header.Set("content-type", "application/json")
+	// The proxy buffers the whole upstream body, so headers never arrive
+	// before the body does; cancel from a timer so Do() does not deadlock
+	// the test against its own cancel.
+	time.AfterFunc(200*time.Millisecond, cancel)
+	_, _ = srv.Client().Do(req)
+
+	deadline := time.Now().Add(5 * time.Second)
+	var ev map[string]any
+	for time.Now().Before(deadline) {
+		if e := pollUsageEvent(t); e != nil {
+			ev = e
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if ev == nil {
+		t.Fatal("no usage event was logged for the aborted non-stream call")
+	}
+	if got, _ := asInt(ev["status"]); got != 499 {
+		t.Fatalf("status = %d, want 499; event: %v", got, ev)
+	}
+	if msg, _ := ev["error"].(string); !strings.Contains(msg, "client disconnected") {
+		t.Fatalf("error = %q, want it to contain \"client disconnected\"", msg)
+	}
+	h.app.outages.mu.Lock()
+	streak := h.app.outages.streaks[glm].count
+	h.app.outages.mu.Unlock()
+	if streak != 0 {
+		t.Fatalf("outage streak = %d, want 0", streak)
+	}
+}
+
+// A client that is already gone when the primary attempt fails must not burn
+// a fallback attempt: the fallback upstream request rides the same dead
+// context and fails identically (dotfiles#672 review).
+func TestClientDisconnectSkipsFailover(t *testing.T) {
+	h := classifierHarness(t, "")
+	glm, ds := h.app.cfg.GLM, h.app.cfg.DeepSeek
+	h.app.cfg.FallbackOn = true
+	// Headers arrive, the body never finishes: the primary attempt is in
+	// flight when the client aborts.
+	release := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("content-type", "application/json")
+		_, _ = w.Write([]byte(`{"partial`))
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		<-release
+	}))
+	t.Cleanup(func() { close(release); upstream.Close() })
+	route := func(name, dialect string) map[string]any {
+		return map[string]any{"model_name": name, "litellm_params": map[string]any{"model": dialect + "/" + name, "api_base": upstream.URL}}
+	}
+	doc := map[string]any{"model_list": []any{route(glm, "anthropic"), route(ds, "anthropic")},
+		"general_settings": map[string]any{"master_key": "x"}}
+	path := filepath.Join(t.TempDir(), "routes.json")
+	if err := os.WriteFile(path, marshal(doc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	routes, err := loadRouteTable(path, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.app.cfg.Routes = routes
+
+	srv := httptest.NewServer(h.app)
+	t.Cleanup(srv.Close)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/v1/messages",
+		strings.NewReader(`{"model":"`+glm+`","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("x-api-key", h.app.cfg.Token)
+	req.Header.Set("content-type", "application/json")
+	time.AfterFunc(200*time.Millisecond, cancel)
+	_, _ = srv.Client().Do(req)
+
+	// Give the aborted handler's goroutine time to (wrongly) fire a fallback.
+	time.Sleep(300 * time.Millisecond)
+	if n := h.count(ds); n != 0 {
+		t.Fatalf("a client abort burned %d fallback attempt(s); the dead context must skip failover", n)
+	}
+}

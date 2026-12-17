@@ -402,7 +402,11 @@ func (a *app) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	usedFallback := false
 	fallbackReason := ""
-	if fallback != "" && a.shouldFailover(resp, transportErr) && a.fallbackServable(fallback, r.URL.Path) {
+	// A client that already went away must not burn a fallback attempt: the
+	// fallback upstream request rides the same dead context and fails
+	// identically (dotfiles#672 review — freefall's non-stream calls abort
+	// on their own read timeouts).
+	if r.Context().Err() == nil && fallback != "" && a.shouldFailover(resp, transportErr) && a.fallbackServable(fallback, r.URL.Path) {
 		// The primary answer is about to be thrown away: read its (bounded)
 		// error body once so the reason can tell a monthly quota from plain
 		// throttling, and put it back in case fallback preparation fails and
@@ -586,6 +590,16 @@ func (a *app) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	respBody, readErr := io.ReadAll(resp.Body)
+	if readErr != nil && clientCanceled(readErr, r.Context()) {
+		// The caller disconnected mid-body (a read timeout, a stopped task):
+		// not an upstream stall, so no outage bump and no rewrite — the same
+		// classification the stream paths apply. The 499 event still lands in
+		// the usage log so a hung upstream behind fast-timeout clients stays
+		// visible (dotfiles#672 review).
+		a.usage.write(a.event(r, data, requested, served, started, usageInfo{}, false, 499, 0,
+			"client disconnected: "+readErr.Error(), false, 0, "", false, 0, usedFallback, fallbackReason, false, "", 0))
+		return
+	}
 	if readErr != nil {
 		// The body stalled or was cut before anything reached the client (this
 		// path buffers): answer the retryable rewrite so the client retries
