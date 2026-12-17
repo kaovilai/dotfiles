@@ -402,11 +402,7 @@ func (a *app) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	usedFallback := false
 	fallbackReason := ""
-	// A client that already went away must not burn a fallback attempt: the
-	// fallback upstream request rides the same dead context and fails
-	// identically (dotfiles#672 review — freefall's non-stream calls abort
-	// on their own read timeouts).
-	if r.Context().Err() == nil && fallback != "" && a.shouldFailover(resp, transportErr) && a.fallbackServable(fallback, r.URL.Path) {
+	if a.shouldAttemptFailover(r, fallback, resp, transportErr) {
 		// The primary answer is about to be thrown away: read its (bounded)
 		// error body once so the reason can tell a monthly quota from plain
 		// throttling, and put it back in case fallback preparation fails and
@@ -781,6 +777,15 @@ func joinURL(base, path string) string {
 type readCloser struct {
 	io.Reader
 	io.Closer
+}
+
+// shouldAttemptFailover is the failover gate. A client that already went
+// away must not burn a fallback attempt: the fallback upstream request rides
+// the same dead context and fails identically (dotfiles#672 review —
+// freefall's non-stream calls abort on their own read timeouts).
+func (a *app) shouldAttemptFailover(r *http.Request, fallback string, resp *http.Response, transportErr error) bool {
+	return r.Context().Err() == nil && fallback != "" &&
+		a.shouldFailover(resp, transportErr) && a.fallbackServable(fallback, r.URL.Path)
 }
 
 func (a *app) shouldFailover(resp *http.Response, err error) bool {

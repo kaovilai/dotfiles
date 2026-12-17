@@ -273,29 +273,20 @@ func TestClientDisconnectNonStreamIs499AndDoesNotBumpOutage(t *testing.T) {
 	}
 }
 
-// A client that is already gone when the primary attempt fails must not burn
-// a fallback attempt: the fallback upstream request rides the same dead
-// context and fails identically (dotfiles#672 review).
-func TestClientDisconnectSkipsFailover(t *testing.T) {
-	h := classifierHarness(t, "")
-	glm, ds := h.app.cfg.GLM, h.app.cfg.DeepSeek
-	h.app.cfg.FallbackOn = true
-	// Headers arrive, the body never finishes: the primary attempt is in
-	// flight when the client aborts.
-	release := make(chan struct{})
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("content-type", "application/json")
-		_, _ = w.Write([]byte(`{"partial`))
-		if f, ok := w.(http.Flusher); ok {
-			f.Flush()
-		}
-		<-release
-	}))
-	t.Cleanup(func() { close(release); upstream.Close() })
+// A client that is already gone must not burn a fallback attempt: the
+// fallback upstream request rides the same dead context and fails
+// identically. The gate is exercised directly — in the pre-response scenario
+// (primary parked, client cancels) the skip has no external observable: the
+// fallback Do on a dead context returns without sending, so a stub-side
+// counter or usage event cannot distinguish guard from no-guard
+// (dotfiles#672 review).
+func TestDeadClientSkipsFailover(t *testing.T) {
+	cfg := testConfig()
+	// The gate's fallbackServable leg needs the fallback model in the table.
 	route := func(name, dialect string) map[string]any {
-		return map[string]any{"model_name": name, "litellm_params": map[string]any{"model": dialect + "/" + name, "api_base": upstream.URL}}
+		return map[string]any{"model_name": name, "litellm_params": map[string]any{"model": dialect + "/" + name, "api_base": "http://127.0.0.1:1"}}
 	}
-	doc := map[string]any{"model_list": []any{route(glm, "anthropic"), route(ds, "anthropic")},
+	doc := map[string]any{"model_list": []any{route(cfg.GLM, "anthropic"), route(cfg.DeepSeek, "anthropic")},
 		"general_settings": map[string]any{"master_key": "x"}}
 	path := filepath.Join(t.TempDir(), "routes.json")
 	if err := os.WriteFile(path, marshal(doc), 0o600); err != nil {
@@ -305,34 +296,38 @@ func TestClientDisconnectSkipsFailover(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.app.cfg.Routes = routes
-
-	srv := httptest.NewServer(h.app)
-	t.Cleanup(srv.Close)
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/v1/messages",
-		strings.NewReader(`{"model":"`+glm+`","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}`))
+	cfg.Routes = routes
+	a := newApp(cfg)
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, "/v1/messages", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	req.Header.Set("x-api-key", h.app.cfg.Token)
-	req.Header.Set("content-type", "application/json")
-	time.AfterFunc(200*time.Millisecond, cancel)
-	resp, derr := srv.Client().Do(req)
-	if derr != nil {
-		t.Logf("Do error (expected on cancel): %v", derr)
-	} else {
-		rb, _ := io.ReadAll(io.LimitReader(resp.Body, 400))
-		t.Logf("status=%d body=%s", resp.StatusCode, rb)
-		_ = resp.Body.Close()
+	fallback := cfg.DeepSeek
+
+	faiworthy := func() (*http.Response, error) {
+		// A failover-worthy primary: an error (no response at all).
+		return nil, context.Canceled
 	}
 
-	// Give the aborted handler's goroutine time to (wrongly) fire a fallback.
-	time.Sleep(300 * time.Millisecond)
-	if n := h.count(ds); n != 0 {
-		t.Fatalf("a client abort burned %d fallback attempt(s); the dead context must skip failover", n)
+	resp, terr := faiworthy()
+	if !a.shouldFailover(resp, terr) {
+		t.Fatal("precondition: the primary error is failover-worthy")
+	}
+	if !a.shouldAttemptFailover(req, fallback, resp, terr) {
+		t.Fatal("a failover-worthy primary with a LIVE client must attempt the fallback")
+	}
+
+	dead, cancel := context.WithCancel(context.Background())
+	cancel()
+	deadReq := req.Clone(dead)
+	if a.shouldAttemptFailover(deadReq, fallback, resp, terr) {
+		t.Fatal("a dead client context must skip the fallback attempt even when the primary is failover-worthy")
+	}
+	if a.shouldAttemptFailover(req, "", resp, terr) {
+		t.Fatal("no fallback model means no attempt")
+	}
+	if a.shouldAttemptFailover(req, fallback, &http.Response{StatusCode: http.StatusOK}, nil) {
+		t.Fatal("a healthy primary response means no attempt")
 	}
 }
 
