@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"net/http"
@@ -237,7 +238,14 @@ func TestClientDisconnectNonStreamIs499AndDoesNotBumpOutage(t *testing.T) {
 	// before the body does; cancel from a timer so Do() does not deadlock
 	// the test against its own cancel.
 	time.AfterFunc(200*time.Millisecond, cancel)
-	_, _ = srv.Client().Do(req)
+	resp, derr := srv.Client().Do(req)
+	if derr != nil {
+		t.Logf("Do error (expected on cancel): %v", derr)
+	} else {
+		rb, _ := io.ReadAll(io.LimitReader(resp.Body, 400))
+		t.Logf("status=%d body=%s", resp.StatusCode, rb)
+		_ = resp.Body.Close()
+	}
 
 	deadline := time.Now().Add(5 * time.Second)
 	var ev map[string]any
@@ -312,11 +320,92 @@ func TestClientDisconnectSkipsFailover(t *testing.T) {
 	req.Header.Set("x-api-key", h.app.cfg.Token)
 	req.Header.Set("content-type", "application/json")
 	time.AfterFunc(200*time.Millisecond, cancel)
-	_, _ = srv.Client().Do(req)
+	resp, derr := srv.Client().Do(req)
+	if derr != nil {
+		t.Logf("Do error (expected on cancel): %v", derr)
+	} else {
+		rb, _ := io.ReadAll(io.LimitReader(resp.Body, 400))
+		t.Logf("status=%d body=%s", resp.StatusCode, rb)
+		_ = resp.Body.Close()
+	}
 
 	// Give the aborted handler's goroutine time to (wrongly) fire a fallback.
 	time.Sleep(300 * time.Millisecond)
 	if n := h.count(ds); n != 0 {
 		t.Fatalf("a client abort burned %d fallback attempt(s); the dead context must skip failover", n)
+	}
+}
+
+// The web-search shim's buffered rounds (serveShim -> runShimLoop) ride the
+// caller's context too: a client abort mid-round must be 499 without an
+// outage bump, same as every other path (dotfiles#672 review).
+func TestClientDisconnectShimRoundIs499AndDoesNotBumpOutage(t *testing.T) {
+	cfg := testConfig()
+	cfg.SearchShim = true
+	release := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"partial`))
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		<-release
+	}))
+	t.Cleanup(func() { close(release); upstream.Close() })
+	cfg.BaseURL = upstream.URL
+	cfg.SearchVerdicts = filepath.Join(t.TempDir(), "verdicts.json")
+	usageDir := t.TempDir()
+	t.Setenv("LLM_USAGE_DIR", usageDir)
+	cfg.UsageDir = usageDir // newUsageLog reads the CONFIG field, not the env
+	t.Setenv("ENMAAS_API_KEY", "test-key")
+	a := newApp(cfg)
+	a.verdicts = newVerdictStore(cfg.SearchVerdicts)
+	seedVerdict(a, cfg.GLM, "yes")
+	srv := httptest.NewServer(a)
+	t.Cleanup(srv.Close)
+
+	body := marshal(shimTestData())
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/v1/messages", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("content-type", "application/json")
+	// testConfig leaves Token empty: no key presented matches it (the shim
+	// tests call ServeHTTP directly with no auth header at all).
+	time.AfterFunc(200*time.Millisecond, cancel)
+	resp, derr := srv.Client().Do(req)
+	if derr != nil {
+		t.Logf("Do error (expected on cancel): %v", derr)
+	} else {
+		rb, _ := io.ReadAll(io.LimitReader(resp.Body, 400))
+		t.Logf("status=%d body=%s", resp.StatusCode, rb)
+		_ = resp.Body.Close()
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	var ev map[string]any
+	for time.Now().Before(deadline) {
+		if e := pollUsageEvent(t); e != nil {
+			ev = e
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if ev == nil {
+		t.Fatal("no usage event was logged for the aborted shim round")
+	}
+	if got, _ := asInt(ev["status"]); got != 499 {
+		t.Fatalf("status = %d, want 499; event: %v", got, ev)
+	}
+	if msg, _ := ev["error"].(string); !strings.Contains(msg, "client disconnected") {
+		t.Fatalf("error = %q, want it to contain \"client disconnected\"", msg)
+	}
+	a.outages.mu.Lock()
+	streak := a.outages.streaks[cfg.GLM].count
+	a.outages.mu.Unlock()
+	if streak != 0 {
+		t.Fatalf("outage streak = %d, want 0", streak)
 	}
 }
