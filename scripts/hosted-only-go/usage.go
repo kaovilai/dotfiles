@@ -246,7 +246,13 @@ func (u *usageLog) end(id string) {
 }
 
 // write appends one event line; nil values are dropped like the Python logger.
+// Without a dir (a bare test config), nothing is written: filepath.Join("",
+// name) resolves relative to the CWD and silently litters the package dir
+// (found via a leaked events-*.jsonl, dotfiles#672).
 func (u *usageLog) write(event map[string]any) {
+	if u.dir == "" {
+		return
+	}
 	event["port"] = u.port
 	for k, v := range event {
 		if v == nil {
