@@ -130,7 +130,9 @@ func TestToolSearchNoteIsNotDuplicated(t *testing.T) {
 // Claude models behind the gateway do implement tool search.
 func TestToolSearchPassesThroughForNonRitsModels(t *testing.T) {
 	cfg := toolSearchConfig(t)
-	data := toolSearchRequest("claude-opus-5-5")
+	// NOT claude-opus-5-5: that id is a default ALIAS now (dotfiles#672);
+	// the exemplar must stay a non-alias native Claude model.
+	data := toolSearchRequest("claude-fable-5-2")
 	_, reqErr, changed := rewriteRequest(cfg, "/v1/messages", data)
 	if reqErr != nil {
 		t.Fatalf("unexpected refusal: %+v", reqErr)

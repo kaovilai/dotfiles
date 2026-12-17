@@ -91,6 +91,12 @@ func (a *app) streamTranslated(w http.ResponseWriter, resp *http.Response, tr tr
 			status = 499 // client closed the stream; same convention as streamResponse
 			errText = "client write failed: " + writeErr.Error()
 		} else if clientCanceled(readErr, parent) {
+			// NOTE: on this path a cancel frequently surfaces in the writeErr
+			// branch above instead — chatTranslator.closeAll emits the
+			// block-close events to the already-gone client, and any of those
+			// writes failing sets writeErr first. Both branches are 499 with
+			// no outage bump, so the classification split is cosmetic here
+			// (dotfiles#672 review).
 			status = 499 // the caller disconnected mid-stream; not an upstream failure
 			errText = "client disconnected: " + readErr.Error()
 		} else {
