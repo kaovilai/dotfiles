@@ -192,7 +192,11 @@ _hosted_only_proxy_vars() {
     # stored either id would otherwise get the cost guard's 400 "Invalid model
     # name" on continue. The proxy serves both from the primary slot (GLM); the
     # usage log keeps requested vs served visible.
-    typeset -g _hop_aliases="$(_hosted_only_knob ALIAS_MODELS claude-sonnet-5-5,rits/meta-models/Muse-Spark-Open-816B-A42B-NVFP4,rits/deepseek-ai/DeepSeek-V4.1-Flash-1017)"
+    # claude-haiku-5-5 / claude-opus-5-5 joined 2026-12-17: external apps
+    # (freefall's brain) and client defaults pick other Claude-tier ids than
+    # the sonnet classifier alias; they resolve to the primary like any
+    # claude-* alias instead of hitting the cost guard's 400 (dotfiles#672).
+    typeset -g _hop_aliases="$(_hosted_only_knob ALIAS_MODELS claude-sonnet-5-5,claude-haiku-5-5,claude-opus-5-5,rits/meta-models/Muse-Spark-Open-816B-A42B-NVFP4,rits/deepseek-ai/DeepSeek-V4.1-Flash-1017)"
     # The Go side TrimSpace's every entry, so a spaced list ("a, b") serves both
     # ids; normalize here too, or the alias rows and _hop_slot_model compare
     # against a leading space and never match. This feeds the fingerprint, so the

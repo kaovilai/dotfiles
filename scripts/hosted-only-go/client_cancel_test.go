@@ -1,0 +1,150 @@
+package main
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// A client that disconnects mid-stream (a step-runner closing the stream once
+// it parsed the action it needed, or Claude Code aborting a turn) must be
+// classified as 499 with NO outage bump: the upstream request rides the
+// caller's context, so its read ends context.Canceled exactly when the client
+// went away. Before the fix every early close counted as an upstream 502,
+// doubled the outage streak, and the escalating retry-after answers stalled
+// the very client that caused them (freefall brain runs, dotfiles#672).
+func TestClientDisconnectIs499AndDoesNotBumpOutage(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		holdUp  bool // upstream holds the stream open (client cancels mid-read)
+		wantSt  int
+		wantMsg string
+		wantCnt int
+	}{
+		{name: "client cancels", holdUp: true, wantSt: 499, wantMsg: "client disconnected", wantCnt: 0},
+		{name: "upstream cut", holdUp: false, wantSt: 502, wantMsg: "upstream stream interrupted", wantCnt: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := classifierHarness(t, "")
+			h.app.cfg.Routes = nil // hosted-only flavor: same dialect, no translator
+			glm := h.app.cfg.GLM
+
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("content-type", "text/event-stream")
+				_, _ = w.Write([]byte("event: message_start\n" +
+					`data: {"type":"message_start","message":{"id":"m","model":"glm"}}` + "\n\n"))
+				if f, ok := w.(http.Flusher); ok {
+					f.Flush()
+				}
+				if tc.holdUp {
+					<-r.Context().Done() // hold the stream open until the client aborts
+				} else {
+					// A real cut, not a clean end-of-stream: die mid-frame so
+					// the proxy's read ends with an unexpected EOF while its
+					// own client is still connected.
+					panic(http.ErrAbortHandler)
+				}
+			}))
+			t.Cleanup(upstream.Close)
+			route := func(name, dialect string) map[string]any {
+				return map[string]any{"model_name": name, "litellm_params": map[string]any{"model": dialect + "/" + name, "api_base": upstream.URL}}
+			}
+			doc := map[string]any{"model_list": []any{route(glm, "anthropic")},
+				"general_settings": map[string]any{"master_key": "x"}}
+			path := filepath.Join(t.TempDir(), "routes.json")
+			if err := os.WriteFile(path, marshal(doc), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			routes, err := loadRouteTable(path, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.app.cfg.Routes = routes
+
+			srv := httptest.NewServer(h.app)
+			t.Cleanup(srv.Close)
+
+			ctx, cancel := context.WithCancel(context.Background())
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/v1/messages",
+				strings.NewReader(`{"model":"`+glm+`","max_tokens":16,"stream":true,"messages":[{"role":"user","content":"hi"}]}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("x-api-key", h.app.cfg.Token)
+			req.Header.Set("content-type", "application/json")
+			req.Header.Set("accept", "text/event-stream")
+			resp, err := srv.Client().Do(req)
+			if err != nil {
+				t.Fatalf("request failed before any bytes: %v", err)
+			}
+			buf := make([]byte, 512)
+			if _, err := resp.Body.Read(buf); err != nil && !tc.holdUp {
+				t.Fatalf("expected the first frame to arrive: %v", err)
+			}
+			cancel() // the caller goes away mid-stream
+			_ = resp.Body.Close()
+
+			// The usage event is written after the handler returns; the
+			// harness's lastUsageEvent fatals on an empty log, so poll
+			// tolerantly here.
+			deadline := time.Now().Add(5 * time.Second)
+			var ev map[string]any
+			for time.Now().Before(deadline) {
+				if e := pollUsageEvent(t); e != nil {
+					ev = e
+					break
+				}
+				time.Sleep(50 * time.Millisecond)
+			}
+			if ev == nil {
+				t.Fatal("no usage event was logged for the aborted stream")
+			}
+			got, _ := asInt(ev["status"])
+			if got != tc.wantSt {
+				t.Fatalf("status = %d, want %d; event: %v", got, tc.wantSt, ev)
+			}
+			if msg, _ := ev["error"].(string); !strings.Contains(msg, tc.wantMsg) {
+				t.Fatalf("message = %q, want it to contain %q", msg, tc.wantMsg)
+			}
+			h.app.outages.mu.Lock()
+			streak := h.app.outages.streaks[glm].count
+			h.app.outages.mu.Unlock()
+			if streak != tc.wantCnt {
+				t.Fatalf("outage streak = %d, want %d", streak, tc.wantCnt)
+			}
+			retry, _ := asInt(ev["retry_after"])
+			if tc.wantCnt == 0 && retry != 0 {
+				t.Fatalf("a client disconnect must not carry retry-after: %v", ev)
+			}
+		})
+	}
+}
+
+// pollUsageEvent returns the newest usage event, or nil when none is written
+// yet (the harness's lastUsageEvent fatals instead of returning nil).
+func pollUsageEvent(t *testing.T) map[string]any {
+	t.Helper()
+	matches, err := filepath.Glob(filepath.Join(os.Getenv("LLM_USAGE_DIR"), "events-*.jsonl"))
+	if err != nil || len(matches) == 0 {
+		return nil
+	}
+	data, err := os.ReadFile(matches[0])
+	if err != nil {
+		return nil
+	}
+	var ev map[string]any
+	for _, line := range strings.Split(string(data), "\n") {
+		if line == "" {
+			continue
+		}
+		if decoded, err := decodeObject([]byte(line)); err == nil {
+			ev = decoded
+		}
+	}
+	return ev
+}

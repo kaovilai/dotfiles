@@ -282,7 +282,10 @@ func loadConfig(flavor, port, runtimeDir string) *config {
 	// pin moves only the routes that launcher advertises.
 	glmDefault, dsDefault, aliasDefault := "rits/zai-org/glm-5-3", "rits/thinkingmachines/Inkling-2-Small", ""
 	if flavor == "claude" || flavor == "codex" {
-		aliasDefault = "claude-sonnet-5-5,rits/meta-models/Muse-Spark-Open-816B-A42B-NVFP4,rits/deepseek-ai/DeepSeek-V4.1-Flash-1017"
+		// claude-haiku-5-5 / claude-opus-5-5 joined 2026-12-17: external apps
+		// pick other Claude-tier ids than the sonnet classifier alias
+		// (dotfiles#672); they resolve to the primary like any claude-* alias.
+		aliasDefault = "claude-sonnet-5-5,claude-haiku-5-5,claude-opus-5-5,rits/meta-models/Muse-Spark-Open-816B-A42B-NVFP4,rits/deepseek-ai/DeepSeek-V4.1-Flash-1017"
 	}
 	glmModel, dsModel := knob("GLM_MODEL", glmDefault), knob("DEEPSEEK_MODEL", dsDefault)
 	aliases := map[string]struct{}{}
