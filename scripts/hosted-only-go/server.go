@@ -492,12 +492,15 @@ func (a *app) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if transportErr != nil {
-		if errors.Is(transportErr, context.Canceled) {
+		if clientCanceled(transportErr, r.Context()) {
 			// The client went away while the upstream request was still in
 			// flight (no headers yet). Nothing to answer, but the 499 event
 			// keeps the disconnect visible: this was the one cancel path
 			// that logged nothing, leaving a hung header-less upstream
-			// invisible in llm-usage (dotfiles#672 review).
+			// invisible in llm-usage. clientCanceled gates on the caller's
+			// context being dead (and excludes idle stalls), so a shutdown
+			// Close() cancel with the client still connected does not read
+			// as a disconnect (dotfiles#672 review).
 			a.usage.write(a.event(r, data, requested, served, started, usageInfo{}, false, 499, 0,
 				"client disconnected: "+transportErr.Error(), false, 0, "", false, 0, usedFallback, fallbackReason, stream, "", 0))
 			return
