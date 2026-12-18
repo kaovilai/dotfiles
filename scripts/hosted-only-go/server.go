@@ -528,7 +528,15 @@ func (a *app) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	headers := normalizeHeaders(resp.Header)
 	if resp.StatusCode >= 400 {
-		errBody, _ := io.ReadAll(resp.Body)
+		errBody, errRead := io.ReadAll(resp.Body)
+		if errRead != nil && clientCanceled(errRead, r.Context()) {
+			// The caller left mid-error-body (failover was already skipped by
+			// the dead-context gate): a 499, not an outage record for a
+			// response nobody read (CodeRabbit review, dotfiles#672).
+			a.usage.write(a.event(r, data, requested, served, started, usageInfo{}, false, 499, 0,
+				"client disconnected: "+errRead.Error(), false, 0, "", false, 0, usedFallback, fallbackReason, stream, "", 0))
+			return
+		}
 		text := string(errBody)
 		limit := isLimitError(resp.StatusCode, headers, text)
 		outage := a.cfg.OutageRewrite && isOutageError(resp.StatusCode, text)
@@ -955,7 +963,14 @@ func (a *app) rejectModel(w http.ResponseWriter, r *http.Request, data map[strin
 // close poisons the streak and the escalating retry-after answers stall the
 // very client that caused them (freefall brain runs, dotfiles#672).
 func clientCanceled(readErr error, ctx context.Context) bool {
-	return readErr != nil && ctx != nil && ctx.Err() != nil && errors.Is(readErr, context.Canceled)
+	if readErr == nil || ctx == nil || ctx.Err() == nil || !errors.Is(readErr, context.Canceled) {
+		return false
+	}
+	// The watchdog's stall also surfaces as context.Canceled (it cancels its
+	// own request); it stays a stall even when the caller has left in the
+	// meantime — the outage signal must survive (CodeRabbit review, dotfiles#672).
+	var stall *idleStallError
+	return !errors.As(readErr, &stall)
 }
 
 // streamSafeguarded is streamResponse with the safeguards protocol answered

@@ -70,10 +70,26 @@ func (b *idleBody) Read(p []byte) (int, error) {
 		if err == nil {
 			err = context.Canceled
 		}
-		return n, fmt.Errorf("upstream stream idle for %s (no bytes): %w", b.idle, err)
+		return n, &idleStallError{idle: b.idle, cause: err}
 	}
 	return n, err
 }
+
+// idleStallError is the watchdog's read error: it WRAPS context.Canceled (the
+// watchdog cancels the request its timer governs) but is an UPSTREAM stall,
+// not a client disconnect. clientCanceled must exclude it, or a caller that
+// goes away after the watchdog fired would erase a real stall signal
+// (CodeRabbit review, dotfiles#672).
+type idleStallError struct {
+	idle  time.Duration
+	cause error
+}
+
+func (e *idleStallError) Error() string {
+	return fmt.Sprintf("upstream stream idle for %s (no bytes): %v", e.idle, e.cause)
+}
+
+func (e *idleStallError) Unwrap() error { return e.cause }
 
 func (b *idleBody) Close() error {
 	b.mu.Lock()

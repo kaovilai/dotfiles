@@ -40,6 +40,7 @@ func TestClientDisconnectIs499AndDoesNotBumpOutage(t *testing.T) {
 		frames     string
 		wantSt     int
 		wantMsg    string
+		wantAltMsg string // alternate 499 text when a failed write sets writeErr first
 		wantCnt    int
 	}{
 		{name: "client cancels", holdUp: true, clientDrop: true, dialect: "anthropic", frames: glmFrames,
@@ -49,7 +50,9 @@ func TestClientDisconnectIs499AndDoesNotBumpOutage(t *testing.T) {
 		{name: "client cancels, safeguards enabled", holdUp: true, clientDrop: true, dialect: "anthropic", safeguards: true, frames: glmFrames,
 			wantSt: 499, wantMsg: "client disconnected", wantCnt: 0},
 		{name: "client cancels, translated stream", holdUp: true, clientDrop: true, dialect: "openai", frames: chatFrames,
-			wantSt: 499, wantMsg: "client disconnected", wantCnt: 0},
+			// closeAll's block-close events can fail the write to the gone client
+			// first; both texts are the same 499 classification.
+			wantSt: 499, wantMsg: "client disconnected", wantAltMsg: "client write failed", wantCnt: 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := classifierHarness(t, "")
@@ -145,8 +148,12 @@ func TestClientDisconnectIs499AndDoesNotBumpOutage(t *testing.T) {
 			if got != tc.wantSt {
 				t.Fatalf("status = %d, want %d; event: %v", got, tc.wantSt, ev)
 			}
-			if msg, _ := ev["error"].(string); !strings.Contains(msg, tc.wantMsg) {
-				t.Fatalf("error = %q, want it to contain %q; event: %v", msg, tc.wantMsg, ev)
+			msg, _ := ev["error"].(string)
+			switch {
+			case strings.Contains(msg, tc.wantMsg):
+			case tc.wantAltMsg != "" && strings.Contains(msg, tc.wantAltMsg):
+			default:
+				t.Fatalf("error = %q, want it to contain %q (or %q); event: %v", msg, tc.wantMsg, tc.wantAltMsg, ev)
 			}
 			h.app.outages.mu.Lock()
 			streak := h.app.outages.streaks[glm].count
@@ -482,5 +489,157 @@ func TestClientDisconnectPreResponseIs499(t *testing.T) {
 	}
 	if msg, _ := ev["error"].(string); !strings.Contains(msg, "client disconnected") {
 		t.Fatalf("error = %q, want it to contain \"client disconnected\"", msg)
+	}
+}
+
+// The watchdog's stall must survive the disconnect classifier: idleStallError
+// wraps context.Canceled (the watchdog cancels its own request) but stays a
+// stall — 502 + streak bump — even when the caller has left by classification
+// time (CodeRabbit review, dotfiles#672).
+func TestIdleStallOutranksClientCancel(t *testing.T) {
+	// Direct: clientCanceled must refuse a watchdog error even with a dead client.
+	dead, cancel := context.WithCancel(context.Background())
+	cancel()
+	stall := &idleStallError{idle: time.Second, cause: context.Canceled}
+	if clientCanceled(stall, dead) {
+		t.Fatal("an idleStallError must not classify as a client disconnect")
+	}
+	if !clientCanceled(context.Canceled, dead) {
+		t.Fatal("a plain cancel with a dead client must still classify")
+	}
+
+	// End-to-end: a stalled upstream bumps the streak even though the client
+	// aborts before the turn ends.
+	cfg := testConfig()
+	cfg.StreamIdleTimeout = 150 * time.Millisecond
+	usageDir := t.TempDir()
+	t.Setenv("LLM_USAGE_DIR", usageDir)
+	cfg.UsageDir = usageDir
+	t.Setenv("ENMAAS_API_KEY", "test-key")
+	release := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK) // headers, then silence: the watchdog fires
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush() // without this the headers buffer and the cancel lands pre-response
+		}
+		<-release
+	}))
+	t.Cleanup(func() { close(release); upstream.Close() })
+	cfg.BaseURL = upstream.URL
+	a := newApp(cfg)
+	glm := cfg.GLM
+	srv := httptest.NewServer(a)
+	t.Cleanup(srv.Close)
+
+	ctx, cancel2 := context.WithCancel(context.Background())
+	defer cancel2()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/v1/messages",
+		strings.NewReader(`{"model":"`+glm+`","max_tokens":16,"stream":true,"messages":[{"role":"user","content":"hi"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("content-type", "application/json")
+	req.Header.Set("accept", "text/event-stream")
+	// Watchdog fires ~150ms in; the caller gives up shortly after.
+	time.AfterFunc(400*time.Millisecond, cancel2)
+	_, _ = srv.Client().Do(req)
+
+	deadline := time.Now().Add(5 * time.Second)
+	var ev map[string]any
+	for time.Now().Before(deadline) {
+		if e := pollUsageEvent(t); e != nil {
+			ev = e
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if ev == nil {
+		t.Fatal("no usage event was logged for the stalled stream")
+	}
+	if got, _ := asInt(ev["status"]); got != 502 {
+		t.Fatalf("status = %d, want 502 (stall, not disconnect); event: %v", got, ev)
+	}
+	if msg, _ := ev["error"].(string); !strings.Contains(msg, "upstream stream idle") {
+		t.Fatalf("error = %q, want it to contain %q", msg, "upstream stream idle")
+	}
+	a.outages.mu.Lock()
+	streak := a.outages.streaks[glm].count
+	a.outages.mu.Unlock()
+	if streak != 1 {
+		t.Fatalf("outage streak = %d, want 1: the watchdog's stall signal must survive", streak)
+	}
+}
+
+// A client cancel while the buffered error-body of a 502 is still being read
+// is a 499, not an outage record for a response nobody read (CodeRabbit
+// review, dotfiles#672).
+func TestClientDisconnectDuringErrorBodyIs499(t *testing.T) {
+	h := classifierHarness(t, "")
+	h.app.cfg.Routes = nil
+	h.app.cfg.FallbackOn = false // no failover: the 502 proceeds to the error path
+	glm := h.app.cfg.GLM
+	release := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway) // failover-worthy headers, then hold the body
+		_, _ = w.Write([]byte(`{"partial`))
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		<-release
+	}))
+	t.Cleanup(func() { close(release); upstream.Close() })
+	route := func(name, dialect string) map[string]any {
+		return map[string]any{"model_name": name, "litellm_params": map[string]any{"model": dialect + "/" + name, "api_base": upstream.URL}}
+	}
+	doc := map[string]any{"model_list": []any{route(glm, "anthropic")},
+		"general_settings": map[string]any{"master_key": "x"}}
+	path := filepath.Join(t.TempDir(), "routes.json")
+	if err := os.WriteFile(path, marshal(doc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	routes, err := loadRouteTable(path, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.app.cfg.Routes = routes
+	srv := httptest.NewServer(h.app)
+	t.Cleanup(srv.Close)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/v1/messages",
+		strings.NewReader(`{"model":"`+glm+`","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("x-api-key", h.app.cfg.Token)
+	req.Header.Set("content-type", "application/json")
+	time.AfterFunc(200*time.Millisecond, cancel)
+	_, _ = srv.Client().Do(req)
+
+	deadline := time.Now().Add(5 * time.Second)
+	var ev map[string]any
+	for time.Now().Before(deadline) {
+		if e := pollUsageEvent(t); e != nil {
+			ev = e
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if ev == nil {
+		t.Fatal("no usage event was logged for the aborted error-body read")
+	}
+	if got, _ := asInt(ev["status"]); got != 499 {
+		t.Fatalf("status = %d, want 499; event: %v", got, ev)
+	}
+	if msg, _ := ev["error"].(string); !strings.Contains(msg, "client disconnected") {
+		t.Fatalf("error = %q, want it to contain \"client disconnected\"", msg)
+	}
+	h.app.outages.mu.Lock()
+	streak := h.app.outages.streaks[glm].count
+	h.app.outages.mu.Unlock()
+	if streak != 0 {
+		t.Fatalf("outage streak = %d, want 0: no outage record for an unread response", streak)
 	}
 }
