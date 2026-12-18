@@ -115,6 +115,13 @@ retire_pin=$(HOSTED_ONLY_DEEPSEEK_MODEL=rits/deepseek-ai/DeepSeek-V4.1-Flash-101
 [[ "$retire_pin" != *"without rits/deepseek-ai/DeepSeek-V4.1-Flash-1017"* ]] || fail "a slot pin of the retired id must not fire the alias-list warning: $retire_pin"
 retire_default=$(_hosted_only_proxy_vars claude 2>&1 >/dev/null)
 [[ "$retire_default" != *"hosted catalog has dropped"* ]] || fail "the default pair must not warn about the retired id: $retire_default"
+# A carried-over pre-PR alias pin drops the NEW claude-tier aliases and warns:
+# apps picking those ids otherwise hit the cost guard with no diagnostic
+# (hosted-only-review, dotfiles#672)
+new_alias_pin=$(HOSTED_ONLY_ALIAS_MODELS=claude-sonnet-5-5 _hosted_only_proxy_vars claude 2>&1 >/dev/null)
+[[ "$new_alias_pin" == *"without claude-haiku-5-5"* ]] || fail "stale alias pin warning missing for claude-haiku-5-5: $new_alias_pin"
+[[ "$new_alias_pin" == *"without claude-opus-5-5"* ]] || fail "stale alias pin warning missing for claude-opus-5-5: $new_alias_pin"
+[[ "$retire_default" != *"without claude-haiku-5-5"* ]] || fail "the default alias list must not warn about the new ids: $retire_default"
 # The swap-window GLM_MODEL pin of the retired id resolves to a non-degenerate
 # pair (primary = dropped id) and must warn too — the degenerate-pair message
 # no longer catches it now the fallback default is a different id

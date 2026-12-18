@@ -248,6 +248,18 @@ _hosted_only_proxy_vars() {
           && "$_hop_glm" != *DeepSeek-V4.1-Flash* && "$_hop_deepseek" != *DeepSeek-V4.1-Flash* ]]; then
         print -ru2 -- "hosted-only: ALIAS_MODELS is set without rits/deepseek-ai/DeepSeek-V4.1-Flash-1017 — sessions that stored the retired DeepSeek id will get 400 on continue; add it to the list."
     fi
+    # The new Claude-tier aliases deserve the same visibility: a long-lived
+    # shell (or T3 template) exporting the pre-PR default list silently drops
+    # them, and external apps picking those ids keep hitting the cost guard's
+    # 400 — the exact failure this PR fixes — with no diagnostic
+    # (hosted-only-review, dotfiles#672).
+    local _hop_new_alias
+    for _hop_new_alias in claude-haiku-5-5 claude-opus-5-5; do
+        if [[ -n "${HOSTED_ONLY_ALIAS_MODELS-}${GLM_HYBRID_ALIAS_MODELS-}" && "$_hop_aliases" != *"$_hop_new_alias"* \
+              && "$_hop_glm" != *"$_hop_new_alias"* && "$_hop_deepseek" != *"$_hop_new_alias"* ]]; then
+            print -ru2 -- "hosted-only: ALIAS_MODELS is set without $_hop_new_alias — clients and apps picking that Claude-tier id will get 400 on continue; add it to the list."
+        fi
+    done
     # A carried-over pin of the retired id on EITHER slot is the dangerous
     # case now (hosted-only-review, dotfiles#671): the DEEPSEEK_MODEL form was
     # this slot's DEFAULT until the 2026-12-15 retirement, so any long-lived
