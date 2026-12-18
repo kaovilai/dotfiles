@@ -422,3 +422,65 @@ func TestClientDisconnectShimRoundIs499AndDoesNotBumpOutage(t *testing.T) {
 		t.Fatalf("outage streak = %d, want 0", streak)
 	}
 }
+
+// A client abort while the primary upstream request is still in flight (no
+// headers yet) is the one cancel path that used to log nothing; it now writes
+// the same 499 event, so a hung header-less upstream stays visible in
+// llm-usage (dotfiles#672 review).
+func TestClientDisconnectPreResponseIs499(t *testing.T) {
+	h := classifierHarness(t, "")
+	h.app.cfg.Routes = nil
+	glm := h.app.cfg.GLM
+	release := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-release // no headers, no body: the request parks before the upstream answers
+	}))
+	t.Cleanup(func() { close(release); upstream.Close() })
+	route := func(name, dialect string) map[string]any {
+		return map[string]any{"model_name": name, "litellm_params": map[string]any{"model": dialect + "/" + name, "api_base": upstream.URL}}
+	}
+	doc := map[string]any{"model_list": []any{route(glm, "anthropic")},
+		"general_settings": map[string]any{"master_key": "x"}}
+	path := filepath.Join(t.TempDir(), "routes.json")
+	if err := os.WriteFile(path, marshal(doc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	routes, err := loadRouteTable(path, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.app.cfg.Routes = routes
+	srv := httptest.NewServer(h.app)
+	t.Cleanup(srv.Close)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/v1/messages",
+		strings.NewReader(`{"model":"`+glm+`","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("x-api-key", h.app.cfg.Token)
+	req.Header.Set("content-type", "application/json")
+	time.AfterFunc(200*time.Millisecond, cancel)
+	_, _ = srv.Client().Do(req)
+
+	deadline := time.Now().Add(5 * time.Second)
+	var ev map[string]any
+	for time.Now().Before(deadline) {
+		if e := pollUsageEvent(t); e != nil {
+			ev = e
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if ev == nil {
+		t.Fatal("no usage event was logged for the pre-response abort")
+	}
+	if got, _ := asInt(ev["status"]); got != 499 {
+		t.Fatalf("status = %d, want 499; event: %v", got, ev)
+	}
+	if msg, _ := ev["error"].(string); !strings.Contains(msg, "client disconnected") {
+		t.Fatalf("error = %q, want it to contain \"client disconnected\"", msg)
+	}
+}

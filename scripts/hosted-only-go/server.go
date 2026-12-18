@@ -493,7 +493,14 @@ func (a *app) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if transportErr != nil {
 		if errors.Is(transportErr, context.Canceled) {
-			return // the client went away; nothing to answer
+			// The client went away while the upstream request was still in
+			// flight (no headers yet). Nothing to answer, but the 499 event
+			// keeps the disconnect visible: this was the one cancel path
+			// that logged nothing, leaving a hung header-less upstream
+			// invisible in llm-usage (dotfiles#672 review).
+			a.usage.write(a.event(r, data, requested, served, started, usageInfo{}, false, 499, 0,
+				"client disconnected: "+transportErr.Error(), false, 0, "", false, 0, usedFallback, fallbackReason, stream, "", 0))
+			return
 		}
 		if a.cfg.OutageRewrite {
 			now := time.Now()
@@ -938,14 +945,6 @@ func (a *app) rejectModel(w http.ResponseWriter, r *http.Request, data map[strin
 	a.usage.write(a.event(r, data, requested, model, started, usageInfo{}, false, e.Status, 0, e.Message, false, 0, "", false, 0, false, "", true, "", 0))
 }
 
-// streamSafeguarded is streamResponse with the safeguards protocol answered
-// (safeguards.go): the native SSE stream is split into complete frames that
-// are written through untouched, except the terminal message_delta (the one
-// carrying a stop_reason) and everything after it, which are held while the
-// classifier runs; the held delta gains safeguard_results and the tail then
-// flushes in order. The full in-order event sequence still reaches the
-// client — Claude Code treats a body that ends before message_delta as a
-// dropped connection and re-issues (dotfiles#669).
 // clientCanceled reports whether an upstream stream read ended because the
 // CLIENT went away. The upstream request rides the caller's context
 // (NewRequestWithContext), so its read ends with context.Canceled exactly when
@@ -959,8 +958,14 @@ func clientCanceled(readErr error, ctx context.Context) bool {
 	return readErr != nil && ctx != nil && ctx.Err() != nil && errors.Is(readErr, context.Canceled)
 }
 
-// streamSafeguarded streams a Messages reply with the safeguards hold: the
-// terminal message_delta is held until the judge answers (dotfiles#670).
+// streamSafeguarded is streamResponse with the safeguards protocol answered
+// (safeguards.go): the native SSE stream is split into complete frames that
+// are written through untouched, except the terminal message_delta (the one
+// carrying a stop_reason) and everything after it, which are held while the
+// classifier runs; the held delta gains safeguard_results and the tail then
+// flushes in order. The full in-order event sequence still reaches the
+// client — Claude Code treats a body that ends before message_delta as a
+// dropped connection and re-issues (dotfiles#669, dotfiles#670).
 func (a *app) streamSafeguarded(w http.ResponseWriter, r *http.Request, resp *http.Response, path string, data map[string]any, sgctx map[string]any, requested, served string, started time.Time, usedFallback bool, fallbackReason string, userAgent string) {
 	contentType := resp.Header.Get("Content-Type")
 	if contentType == "" {
