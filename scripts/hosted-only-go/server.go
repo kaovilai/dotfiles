@@ -959,6 +959,8 @@ func clientCanceled(readErr error, ctx context.Context) bool {
 	return readErr != nil && ctx != nil && ctx.Err() != nil && errors.Is(readErr, context.Canceled)
 }
 
+// streamSafeguarded streams a Messages reply with the safeguards hold: the
+// terminal message_delta is held until the judge answers (dotfiles#670).
 func (a *app) streamSafeguarded(w http.ResponseWriter, r *http.Request, resp *http.Response, path string, data map[string]any, sgctx map[string]any, requested, served string, started time.Time, usedFallback bool, fallbackReason string, userAgent string) {
 	contentType := resp.Header.Get("Content-Type")
 	if contentType == "" {

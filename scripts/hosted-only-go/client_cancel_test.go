@@ -338,7 +338,9 @@ func TestClientDisconnectShimRoundIs499AndDoesNotBumpOutage(t *testing.T) {
 	cfg := testConfig()
 	cfg.SearchShim = true
 	release := make(chan struct{})
+	var roundBody []byte
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		roundBody, _ = io.ReadAll(r.Body)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"partial`))
 		if f, ok := w.(http.Flusher); ok {
@@ -353,9 +355,18 @@ func TestClientDisconnectShimRoundIs499AndDoesNotBumpOutage(t *testing.T) {
 	t.Setenv("LLM_USAGE_DIR", usageDir)
 	cfg.UsageDir = usageDir // newUsageLog reads the CONFIG field, not the env
 	t.Setenv("ENMAAS_API_KEY", "test-key")
+	// Parallel wiring like shimApp: the round never completes (the upstream
+	// parks), but the app must be shaped like a real shim deployment.
+	cfg.ParallelBase = "http://127.0.0.1:1"
+	cfg.ParallelKey = "pk-test"
+	cfg.ParallelState = t.TempDir()
+	cfg.ParallelPlatform = "http://127.0.0.1:1"
 	a := newApp(cfg)
 	a.verdicts = newVerdictStore(cfg.SearchVerdicts)
-	seedVerdict(a, cfg.GLM, "yes")
+	a.parallel = newParallelClient(cfg, nil)
+	// "ignored" is the verdict that runs the response-side shim loop
+	// ("native" would pass the hosted tool through untouched).
+	seedVerdict(a, cfg.GLM, "ignored")
 	srv := httptest.NewServer(a)
 	t.Cleanup(srv.Close)
 
@@ -390,6 +401,13 @@ func TestClientDisconnectShimRoundIs499AndDoesNotBumpOutage(t *testing.T) {
 	}
 	if ev == nil {
 		t.Fatal("no usage event was logged for the aborted shim round")
+	}
+	// PROOF the shim engaged: the round body carries the REWRITTEN function
+	// tool (name "web_search" with an input_schema), not the hosted
+	// web_search_20250305 server tool — with the shim off that tool is
+	// stripped, and the same 499 would come from the normal buffered path.
+	if rb := string(roundBody); !strings.Contains(rb, `"name":"web_search"`) || strings.Contains(rb, "web_search_20250305") {
+		t.Fatalf("the shim round body does not carry the rewritten function tool: %s", truncate(rb, 300))
 	}
 	if got, _ := asInt(ev["status"]); got != 499 {
 		t.Fatalf("status = %d, want 499; event: %v", got, ev)
