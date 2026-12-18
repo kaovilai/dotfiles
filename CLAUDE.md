@@ -235,8 +235,8 @@ and `scripts/llm-usage`. Read `docs/notes/hosted-only-go-proxy.md` and
   flavors — a stored EnMaaS session on a retired id rides only until the gateway
   drops it (accepted; see the rollout note in the retiring PR).
 - `config.go`'s built-in defaults are per flavor: claude/codex default to the GLM +
-  Inkling pair plus `claude-sonnet-5-5` and the retired Muse and DeepSeek ids as
-  aliases, so a hand-run `ensure`/`watch` regenerates what those ports serve. The
+  Inkling pair plus the `claude-sonnet-5-5`/`claude-haiku-5-5`/`claude-opus-5-5`
+  Claude-tier aliases and the retired Muse and DeepSeek ids as aliases, so a hand-run `ensure`/`watch` regenerates what those ports serve. The
   route-table flavors keep the **EnMaaS** pair (GLM 5.3 + Inkling, no aliases)
   because nothing sets those knobs for them — but
   **exported** `HOSTED_ONLY_*` knobs do reach the EnMaaS child (its controller forwards

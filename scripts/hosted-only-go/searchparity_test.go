@@ -63,7 +63,9 @@ func TestSearchHandlingCoversEveryServedModel(t *testing.T) {
 	// its own: the workarounds must not touch it.
 	t.Run("native claude untouched", func(t *testing.T) {
 		data := shimTestData()
-		data["model"] = "claude-opus-5-5"
+		// NOT claude-opus-5-5: that id is a default ALIAS now (dotfiles#672),
+		// and the exemplar here must stay a non-alias native Claude model.
+		data["model"] = "claude-fable-5-2"
 		if _, reqErr, changed := rewriteRequest(&off, "/v1/messages", data); reqErr != nil {
 			t.Fatalf("refused: %+v", reqErr)
 		} else if changed {
