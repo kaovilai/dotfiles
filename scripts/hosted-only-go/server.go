@@ -402,7 +402,7 @@ func (a *app) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	usedFallback := false
 	fallbackReason := ""
-	if fallback != "" && a.shouldFailover(resp, transportErr) && a.fallbackServable(fallback, r.URL.Path) {
+	if a.shouldAttemptFailover(r, fallback, resp, transportErr) {
 		// The primary answer is about to be thrown away: read its (bounded)
 		// error body once so the reason can tell a monthly quota from plain
 		// throttling, and put it back in case fallback preparation fails and
@@ -492,8 +492,18 @@ func (a *app) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if transportErr != nil {
-		if errors.Is(transportErr, context.Canceled) {
-			return // the client went away; nothing to answer
+		if clientCanceled(transportErr, r.Context()) {
+			// The client went away while the upstream request was still in
+			// flight (no headers yet). Nothing to answer, but the 499 event
+			// keeps the disconnect visible: this was the one cancel path
+			// that logged nothing, leaving a hung header-less upstream
+			// invisible in llm-usage. clientCanceled gates on the caller's
+			// context being dead (and excludes idle stalls), so a shutdown
+			// Close() cancel with the client still connected does not read
+			// as a disconnect (dotfiles#672 review).
+			a.usage.write(a.event(r, data, requested, served, started, usageInfo{}, false, 499, 0,
+				"client disconnected: "+transportErr.Error(), false, 0, "", false, 0, usedFallback, fallbackReason, stream, "", 0))
+			return
 		}
 		if a.cfg.OutageRewrite {
 			now := time.Now()
@@ -521,7 +531,15 @@ func (a *app) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	headers := normalizeHeaders(resp.Header)
 	if resp.StatusCode >= 400 {
-		errBody, _ := io.ReadAll(resp.Body)
+		errBody, errRead := io.ReadAll(resp.Body)
+		if errRead != nil && clientCanceled(errRead, r.Context()) {
+			// The caller left mid-error-body (failover was already skipped by
+			// the dead-context gate): a 499, not an outage record for a
+			// response nobody read (CodeRabbit review, dotfiles#672).
+			a.usage.write(a.event(r, data, requested, served, started, usageInfo{}, false, 499, 0,
+				"client disconnected: "+errRead.Error(), false, 0, "", false, 0, usedFallback, fallbackReason, stream, "", 0))
+			return
+		}
 		text := string(errBody)
 		limit := isLimitError(resp.StatusCode, headers, text)
 		outage := a.cfg.OutageRewrite && isOutageError(resp.StatusCode, text)
@@ -581,11 +599,21 @@ func (a *app) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			a.streamSafeguarded(w, r, resp, r.URL.Path, data, sgctx, requested, served, started, usedFallback, fallbackReason, r.Header.Get("User-Agent"))
 			return
 		}
-		a.streamResponse(w, resp, r.URL.Path, data, requested, served, started, usedFallback, fallbackReason, r.Header.Get("User-Agent"))
+		a.streamResponse(w, resp, r.URL.Path, data, requested, served, started, usedFallback, fallbackReason, r.Header.Get("User-Agent"), r.Context())
 		return
 	}
 
 	respBody, readErr := io.ReadAll(resp.Body)
+	if readErr != nil && clientCanceled(readErr, r.Context()) {
+		// The caller disconnected mid-body (a read timeout, a stopped task):
+		// not an upstream stall, so no outage bump and no rewrite — the same
+		// classification the stream paths apply. The 499 event still lands in
+		// the usage log so a hung upstream behind fast-timeout clients stays
+		// visible (dotfiles#672 review).
+		a.usage.write(a.event(r, data, requested, served, started, usageInfo{}, false, 499, 0,
+			"client disconnected: "+readErr.Error(), false, 0, "", false, 0, usedFallback, fallbackReason, false, "", 0))
+		return
+	}
 	if readErr != nil {
 		// The body stalled or was cut before anything reached the client (this
 		// path buffers): answer the retryable rewrite so the client retries
@@ -769,6 +797,15 @@ type readCloser struct {
 	io.Closer
 }
 
+// shouldAttemptFailover is the failover gate. A client that already went
+// away must not burn a fallback attempt: the fallback upstream request rides
+// the same dead context and fails identically (dotfiles#672 review —
+// freefall's non-stream calls abort on their own read timeouts).
+func (a *app) shouldAttemptFailover(r *http.Request, fallback string, resp *http.Response, transportErr error) bool {
+	return r.Context().Err() == nil && fallback != "" &&
+		a.shouldFailover(resp, transportErr) && a.fallbackServable(fallback, r.URL.Path)
+}
+
 func (a *app) shouldFailover(resp *http.Response, err error) bool {
 	if err != nil {
 		return true
@@ -919,6 +956,26 @@ func (a *app) rejectModel(w http.ResponseWriter, r *http.Request, data map[strin
 	a.usage.write(a.event(r, data, requested, model, started, usageInfo{}, false, e.Status, 0, e.Message, false, 0, "", false, 0, false, "", true, "", 0))
 }
 
+// clientCanceled reports whether an upstream stream read ended because the
+// CLIENT went away. The upstream request rides the caller's context
+// (NewRequestWithContext), so its read ends with context.Canceled exactly when
+// the caller disconnected — a step-runner closing the stream once it parsed
+// the action it needed, or Claude Code aborting a turn. That is not an
+// upstream failure: it must be classified as 499 (same convention as the
+// writeErr branch) and must never feed the outage tracker, or every early
+// close poisons the streak and the escalating retry-after answers stall the
+// very client that caused them (freefall brain runs, dotfiles#672).
+func clientCanceled(readErr error, ctx context.Context) bool {
+	if readErr == nil || ctx == nil || ctx.Err() == nil || !errors.Is(readErr, context.Canceled) {
+		return false
+	}
+	// The watchdog's stall also surfaces as context.Canceled (it cancels its
+	// own request); it stays a stall even when the caller has left in the
+	// meantime — the outage signal must survive (CodeRabbit review, dotfiles#672).
+	var stall *idleStallError
+	return !errors.As(readErr, &stall)
+}
+
 // streamSafeguarded is streamResponse with the safeguards protocol answered
 // (safeguards.go): the native SSE stream is split into complete frames that
 // are written through untouched, except the terminal message_delta (the one
@@ -926,7 +983,7 @@ func (a *app) rejectModel(w http.ResponseWriter, r *http.Request, data map[strin
 // classifier runs; the held delta gains safeguard_results and the tail then
 // flushes in order. The full in-order event sequence still reaches the
 // client — Claude Code treats a body that ends before message_delta as a
-// dropped connection and re-issues (dotfiles#669).
+// dropped connection and re-issues (dotfiles#669, dotfiles#670).
 func (a *app) streamSafeguarded(w http.ResponseWriter, r *http.Request, resp *http.Response, path string, data map[string]any, sgctx map[string]any, requested, served string, started time.Time, usedFallback bool, fallbackReason string, userAgent string) {
 	contentType := resp.Header.Get("Content-Type")
 	if contentType == "" {
@@ -1061,6 +1118,9 @@ done:
 		if writeErr != nil {
 			status = 499
 			errText = "client write failed: " + writeErr.Error()
+		} else if clientCanceled(readErr, r.Context()) {
+			status = 499 // the caller disconnected mid-stream; not an upstream failure
+			errText = "client disconnected: " + readErr.Error()
 		} else {
 			now := time.Now()
 			retryAfter = a.outages.wait(served, now)
@@ -1088,7 +1148,7 @@ done:
 	a.usage.write(a.buildEvent(path, data, requested, served, started, parser.info, ok, status, 0, errText, !ok && readErr != nil, resetAt, resetSource, false, retryAfter, usedFallback, fallbackReason, true, parser.model, firstChunk, userAgent))
 }
 
-func (a *app) streamResponse(w http.ResponseWriter, resp *http.Response, path string, data map[string]any, requested, served string, started time.Time, usedFallback bool, fallbackReason string, userAgent string) {
+func (a *app) streamResponse(w http.ResponseWriter, resp *http.Response, path string, data map[string]any, requested, served string, started time.Time, usedFallback bool, fallbackReason string, userAgent string, ctx context.Context) {
 	contentType := resp.Header.Get("Content-Type")
 	if contentType == "" {
 		contentType = "text/event-stream"
@@ -1133,6 +1193,9 @@ func (a *app) streamResponse(w http.ResponseWriter, resp *http.Response, path st
 		if writeErr != nil {
 			status = 499 // client closed the stream; same convention as nginx
 			errText = "client write failed: " + writeErr.Error()
+		} else if clientCanceled(readErr, ctx) {
+			status = 499 // the caller disconnected mid-stream; not an upstream failure
+			errText = "client disconnected: " + readErr.Error()
 		} else {
 			// Headers are already out, so the HTTP status cannot change; the
 			// SSE error event is the retry channel. A rate_limit_error with the

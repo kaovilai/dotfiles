@@ -392,6 +392,15 @@ func (a *app) serveShim(w http.ResponseWriter, r *http.Request, plan *shimPlan, 
 		responseModel = asString(obj["model"])
 	}
 	if res.upstreamE != nil {
+		if clientCanceled(res.upstreamE, r.Context()) {
+			// The caller went away mid-shim-round (the loop is buffered, so
+			// its upstream read rides the caller's context like every other
+			// path): 499, no outage bump — same classification as the stream
+			// handlers (dotfiles#672 review).
+			a.usage.write(a.event(r, data, requested, served, started, info, false, 499, 0,
+				"client disconnected: "+res.upstreamE.Error(), false, 0, "", false, 0, false, "", stream, responseModel, 0))
+			return
+		}
 		msg := "upstream request failed: " + res.upstreamE.Error()
 		a.writeDialectError(w, path, http.StatusBadGateway, msg, "")
 		a.usage.write(a.event(r, data, requested, served, started, info, false, http.StatusBadGateway, 0, msg, false, 0, "", false, 0, false, "", stream, responseModel, 0))

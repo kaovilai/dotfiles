@@ -239,8 +239,19 @@ func (a *app) runShimLoop(ctx context.Context, plan *shimPlan, data map[string]a
 			res.records = searchRecords(plan.Dialect, recs)
 			return res
 		}
-		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+		respBody, rerr := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
 		resp.Body.Close()
+		if rerr != nil {
+			// A cut body is not a round: without this the partial bytes read
+			// as a terminal answer with the loop's initial 200 status. The
+			// error reaches serveShim's classification (client cancel -> 499,
+			// a genuine cut -> 502; neither bumps the outage tracker on this
+			// path — dotfiles#672 review).
+			res.status = http.StatusBadGateway
+			res.upstreamE = rerr
+			res.records = searchRecords(plan.Dialect, recs)
+			return res
+		}
 		res.terminal = respBody
 		res.status = resp.StatusCode
 		res.headers = normalizeHeaders(resp.Header)
